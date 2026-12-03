@@ -19,6 +19,13 @@ let package = Package(
             .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
             .product(name: "Tokenizers", package: "swift-transformers"),
         ]),
+        .executableTarget(name: "LisorizonApp", dependencies: [
+            "LisorizonEngine",
+            .product(name: "ProtectionCore", package: "Core"),
+            .product(name: "ServerCore", package: "Core"),
+            .product(name: "MacSensors", package: "Core"),
+            .product(name: "Hub", package: "swift-transformers"),
+        ]),
         .executableTarget(name: "lisorizon-bench", dependencies: [
             "LisorizonEngine",
             .product(name: "ProtectionCore", package: "Core"),

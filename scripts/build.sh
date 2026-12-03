@@ -1,6 +1,8 @@
 #!/bin/zsh
-# 使い方：scripts/build.sh [scheme]
+# アプリと測定の道具をまとめてビルドする
 set -e
 cd "${0:h}/.."
-xcodebuild build -scheme "${1:-lisorizon-MLX}" -configuration Release -destination 'platform=macOS,arch=arm64' \
+S=$(xcodebuild -list 2>/dev/null | sed -n '/Schemes:/,$p' | grep -E '^ *lisorizon-MLX(-Package)?$' | tail -1 | tr -d ' ')
+[[ -n "$S" ]] || { echo "error: scheme not found"; exit 1; }
+xcodebuild build -scheme "$S" -configuration Release -destination 'platform=macOS,arch=arm64' \
   -derivedDataPath build/derived -skipMacroValidation -skipPackagePluginValidation -quiet
