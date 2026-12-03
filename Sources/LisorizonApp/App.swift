@@ -52,17 +52,17 @@ struct MainView: View {
 
     private var sidebar: some View {
         // 保護の表示は売りの中心なので、いつも見える所に置く
-        settings.safeAreaInset(edge: .top, spacing: 0) {
+        VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(L("Mac の保護", "Mac protection")).font(.headline)
                 ProtectionView(state: state)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .background(.background)
-            .overlay(alignment: .bottom) { Divider() }
+            Divider()
+            settings.frame(minHeight: 0, maxHeight: .infinity)
         }
+        .frame(minHeight: 0, maxHeight: .infinity)
     }
 
     private var settings: some View {

@@ -29,7 +29,9 @@ struct Message: Identifiable { let id = UUID(); var role: String, text: String, 
     var preset: Preset { didSet { governor.settings = preset.settings; UserDefaults.standard.set(preset.rawValue, forKey: "preset") } }
     var folder: URL { didSet { UserDefaults.standard.set(folder.path, forKey: "folder"); refresh() } }
 
-    private var engine: Engine?
+    private var engine: Engine? { didSet { shared.value = engine } }
+    /// API が画面の処理を待たずに読むための写し
+    private let shared = EngineBox()
     private let governor: Governor
     private var server: APIServer?
     private var job: Task<Void, Never>?
@@ -159,8 +161,9 @@ struct Message: Identifiable { let id = UUID(); var role: String, text: String, 
         server?.stop(); server = nil; serverOn = false
         guard on else { return }
         let governor = self.governor
-        let s = APIServer(port: port) { [weak self] in
-            guard let e = await self?.engine else { return nil }
+        let shared = self.shared
+        let s = APIServer(port: port) {
+            guard let e = shared.value else { return nil }
             return (e, GovernorPacer(governor))
         }
         do { try await s.start(); server = s; serverOn = true }
@@ -203,4 +206,10 @@ struct Message: Identifiable { let id = UUID(); var role: String, text: String, 
         while loading { try? await Task.sleep(for: .milliseconds(100)) }
         governor.stop()
     }
+}
+
+private final class EngineBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var engine: Engine?
+    var value: Engine? { get { lock.withLock { engine } } set { lock.withLock { engine = newValue } } }
 }
