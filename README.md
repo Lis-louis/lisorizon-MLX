@@ -50,8 +50,14 @@ cd Core && swift test # テスト（AI は動かさない）
 
 ## ライセンス
 
-[MIT License](LICENSE)。使っている部品のライセンスは [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) にあります。
-AI モデルは含まれていません。
+| 対象 | ライセンス |
+|---|---|
+| コード（`Sources/`、`Core/`、`scripts/` など） | [MIT License](LICENSE) © 2026 Lis-louis |
+| **lisorizon のロゴ**（`Assets/lisorizon_logo.png`） | **MIT の対象外**。転載・再配布・流用は禁止（[くわしい決まり](BRAND_GUIDELINES.md)） |
+| 使っている部品 | それぞれのライセンス（[全文](THIRD_PARTY_LICENSES.txt)） |
+| AI モデル | 含まれていません。条件はモデルごとに違います |
+
+改変したアプリを配るときは、ロゴを消してください。同じ内容は、アプリの「ライセンス」でも読めます。
 
 ---
 
@@ -76,4 +82,13 @@ Good to know:
 
 The app is not notarized by Apple. After the first blocked launch, allow it in System Settings → Privacy & Security → Open Anyway ([Apple's guide](https://support.apple.com/en-us/102445)), or build from source with `scripts/build.sh` and `scripts/make-app.sh`.
 
-License: [MIT](LICENSE). Components: [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
+### License
+
+| What | License |
+|---|---|
+| Code (`Sources/`, `Core/`, `scripts/`, etc.) | [MIT License](LICENSE) © 2026 Lis-louis |
+| **The lisorizon logo** (`Assets/lisorizon_logo.png`) | **Not covered by MIT.** No reposting, redistribution or reuse ([guidelines](BRAND_GUIDELINES.md)) |
+| Components | Their own licenses ([full texts](THIRD_PARTY_LICENSES.txt)) |
+| AI models | Not included; each has its own terms |
+
+Remove the logo if you distribute a modified app.

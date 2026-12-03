@@ -13,7 +13,10 @@ for z in 16 32 128 256 512; do
   sips -z $((z*2)) $((z*2)) build/icon.png --out "$I/icon_${z}x${z}@2x.png" >/dev/null
 done
 iconutil -c icns "$I" -o "$A/Contents/Resources/AppIcon.icns"
-cp LICENSE THIRD_PARTY_LICENSES.txt "$A/Contents/Resources/"
+cp LICENSE "$A/Contents/Resources/LICENSE.txt"
+cp BRAND_GUIDELINES.md THIRD_PARTY_LICENSES.txt "$A/Contents/Resources/"
+# ロゴは MIT の対象外。改変版を配るときは Assets/lisorizon_logo.png を消す（なければ起動画面は出ない）
+[[ -f Assets/lisorizon_logo.png ]] && cp Assets/lisorizon_logo.png "$A/Contents/Resources/"
 cat > "$A/Contents/Info.plist" <<X
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -23,10 +26,11 @@ cat > "$A/Contents/Info.plist" <<X
 <key>CFBundleExecutable</key><string>lisorizon-MLX</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>0.2.0</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>ja</string><string>en</string></array>
+<key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 Lis-louis. Code: MIT License. The lisorizon logo is not covered by the MIT License.</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
