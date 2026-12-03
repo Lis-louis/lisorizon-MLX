@@ -31,6 +31,10 @@ cd Core && swift test # テスト（AI は動かさない）
 
 - 熱や SSD への負担を抑えるためのもので、故障を防ぐ保証はありません
 - チップの温度は、Apple が公開していない方法で読みます。読めないときは macOS の熱の段階で判断します
+- スワップは Mac 全体の量で見ます。ほかのアプリが多く使っていると、AI を始められないことがあります
+- 入力は 16,384、返事は 8,192 字句までです
+- API に合言葉はありません。オンの間は、同じ Mac のほかのアプリや利用者も使えます。切断した相手の生成は止めます
+- ダウンロードには、この Mac に保存された Hugging Face のトークンがあれば使われることがあります
 - モデルの利用条件は、モデルごとに違います
 
 ## ほかの Mac で開くとき
@@ -48,3 +52,28 @@ cd Core && swift test # テスト（AI は動かさない）
 
 [MIT License](LICENSE)。使っている部品のライセンスは [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) にあります。
 AI モデルは含まれていません。
+
+---
+
+## English
+
+A local AI chat app for Apple silicon Macs (macOS 15+) that puts protecting your Mac before speed. In development.
+
+- Slows generation as the chip heats up, and pauses it when it gets too hot
+- Also watches swap, memory pressure and battery. Basic protection can't be turned off
+- Chat, model download and switching, and an OpenAI-compatible API on this Mac only (`http://127.0.0.1:8081/v1`)
+- Image input and tool calls are not supported yet
+
+Good to know:
+
+- It aims to reduce heat and SSD wear. It does not guarantee against hardware failure
+- Chip temperature is read through a non-public macOS interface. If unavailable, the system thermal state is used and generation never runs at full speed
+- Swap is measured for the whole Mac, so other apps can keep the AI paused
+- Limits: 16,384 prompt tokens and 8,192 output tokens
+- The API has no password; other apps and users on the same Mac can use it while it is on
+- Downloads may use a Hugging Face token saved on your Mac
+- Models are not included, and each has its own license
+
+The app is not notarized by Apple. After the first blocked launch, allow it in System Settings → Privacy & Security → Open Anyway ([Apple's guide](https://support.apple.com/en-us/102445)), or build from source with `scripts/build.sh` and `scripts/make-app.sh`.
+
+License: [MIT](LICENSE). Components: [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
