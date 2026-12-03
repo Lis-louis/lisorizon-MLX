@@ -1,4 +1,4 @@
-// 保護の効果を測る。使い方：lisorizon-bench <モデルのフォルダ> <on|off> <秒> <出力.csv>
+// 保護の効果を測る。使い方：lisorizon-bench <モデルのフォルダ> <on|on75|gentle|off> <秒> <出力.csv>
 // off でも、95℃・スワップ 4GB・macOS「かなり熱い」のどれかで必ず終わる。
 import Foundation
 import LisorizonEngine
@@ -13,15 +13,17 @@ final class Counter: @unchecked Sendable {
 @main struct Bench {
     static func main() async throws {
         let args = CommandLine.arguments
-        guard args.count == 5, ["on", "off"].contains(args[2]), let seconds = Double(args[3]) else {
-            print("usage: lisorizon-bench <model> <on|off> <seconds> <out.csv>"); exit(2)
+        guard args.count == 5, ["on", "on75", "gentle", "off"].contains(args[2]), let seconds = Double(args[3]) else {
+            print("usage: lisorizon-bench <model> <on|on75|gentle|off> <seconds> <out.csv>"); exit(2)
         }
         let sensors = MacSensorReader()
-        let governor = Governor(settings: .balanced, read: { sensors.read() })
+        var settings = args[2] == "gentle" ? ProtectionSettings.gentle : .balanced
+        if args[2] == "on75" { settings.startC = 75; settings.slowestC = 85 }
+        let governor = Governor(settings: settings, read: { sensors.read() })
         governor.start()
         defer { governor.stop() }
         let counter = Counter()
-        let pacer: any Pacer = args[2] == "on" ? GovernorPacer(governor) : NoPacer()
+        let pacer: any Pacer = args[2] == "off" ? NoPacer() : GovernorPacer(governor)
         @Sendable func save() { let rows = counter.lock.withLock { counter.rows }; try? (rows.joined(separator: "\n") + "\n").write(toFile: args[4], atomically: true, encoding: .utf8) }
         let began = ProcessInfo.processInfo.systemUptime
         let monitor = DispatchSource.makeTimerSource(queue: .global(qos: .userInteractive))
