@@ -38,11 +38,15 @@ struct MainView: View {
     }
 
     private var sidebar: some View {
-        VStack(spacing: 0) {
-            // 売りの中心なので、いつも見える所に置く
-            Form { Section(L("Mac の保護", "Mac protection")) { ProtectionView(state: state) } }
-                .formStyle(.grouped).scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
-            settings
+        // 保護の表示は売りの中心なので、いつも見える所に置く
+        settings.safeAreaInset(edge: .top, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(L("Mac の保護", "Mac protection")).font(.headline)
+                ProtectionView(state: state)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.bar)
         }
     }
 
