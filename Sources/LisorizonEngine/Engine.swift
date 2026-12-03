@@ -62,6 +62,13 @@ public final class Engine: Sendable {
         Memory.cacheLimit = 512 * 1024 * 1024
     }
 
+    /// 動いている生成が終わるまで待つ。アプリを閉じる前に呼ぶ（GPU の途中で閉じると落ちる）
+    public func drain() async {
+        try? await turn.enter()
+        MLX.Stream.gpu.synchronize()
+        await turn.leave()
+    }
+
     public static func releaseMemory() { Memory.clearCache() }
 
     public func generate(_ request: ChatRequest, pacer: any Pacer) -> AsyncThrowingStream<GenerationEvent, Error> {
