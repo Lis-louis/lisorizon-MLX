@@ -6,6 +6,7 @@ P=build/derived/Build/Products/Release; A=build/lisorizon-MLX.app
 rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
 cp "$P/LisorizonApp" "$A/Contents/MacOS/lisorizon-MLX"
 for b in "$P"/*.bundle; do cp -R "$b" "$A/Contents/Resources/"; done
+cp LICENSE THIRD_PARTY_LICENSES.txt "$A/Contents/Resources/"
 cat > "$A/Contents/Info.plist" <<X
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
