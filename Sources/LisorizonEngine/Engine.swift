@@ -39,6 +39,8 @@ struct PacedIterator: TokenIteratorProtocol {
     mutating func next() -> Int? {
         let began = ProcessInfo.processInfo.systemUptime
         guard let token = base.next() else { return nil }
+        // next() は次の字句の計算を先に GPU へ出す。終わるのを待たないと、休んでいる間も GPU が働く
+        if pacer.slowing { MLX.Stream.defaultStream.synchronize() }
         pacer.rest(afterWork: ProcessInfo.processInfo.systemUptime - began) { Task.isCancelled }
         return token
     }
@@ -65,7 +67,7 @@ public final class Engine: Sendable {
     /// 動いている生成が終わるまで待つ。アプリを閉じる前に呼ぶ（GPU の途中で閉じると落ちる）
     public func drain() async {
         try? await turn.enter()
-        MLX.Stream.gpu.synchronize()
+        MLX.Stream.defaultStream.synchronize()
         await turn.leave()
     }
 
@@ -95,7 +97,7 @@ public final class Engine: Sendable {
         let lastChunk = LapTimer()
         // 長い入力も小さく区切り、区切りごとに GPU を待って休む
         let prefill = PrefillParameters(stepSize: 256, progress: { _, _ in
-            MLX.Stream.gpu.synchronize()
+            MLX.Stream.defaultStream.synchronize()
             pacer.rest(afterWork: lastChunk.lap()) { Task.isCancelled }
             _ = lastChunk.lap()
         })

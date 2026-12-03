@@ -54,6 +54,8 @@ public final class Governor: @unchecked Sendable {
 
 /// 計算の合間に休む。プロセスは止めないので、画面と API は固まらない。
 public protocol Pacer: Sendable {
+    /// いま休みが要るか（要るときだけ GPU を待つ。全速のときは先読みを止めない）
+    var slowing: Bool { get }
     /// `work` 秒働いたあとに呼ぶ。休み終えたら戻る。`cancelled` が true になったらすぐ戻る。
     func rest(afterWork work: TimeInterval, cancelled: () -> Bool)
 }
@@ -61,6 +63,7 @@ public protocol Pacer: Sendable {
 public struct GovernorPacer: Pacer {
     let governor: Governor
     public init(_ governor: Governor) { self.governor = governor }
+    public var slowing: Bool { let d = governor.decision; return d.isHalted || d.duty < 0.999 }
     public func rest(afterWork work: TimeInterval, cancelled: () -> Bool) {
         let began = ProcessInfo.processInfo.systemUptime
         while !cancelled() {
@@ -76,5 +79,6 @@ public struct GovernorPacer: Pacer {
 /// 休まない。効果を比べる測定だけに使う。
 public struct NoPacer: Pacer {
     public init() {}
+    public var slowing: Bool { false }
     public func rest(afterWork work: TimeInterval, cancelled: () -> Bool) {}
 }
