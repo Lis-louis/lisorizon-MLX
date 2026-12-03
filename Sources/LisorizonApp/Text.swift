@@ -12,6 +12,7 @@ extension HaltReason {
         case .swap: L("スワップが増えています（SSD に負担がかかります）", "Swap use is high, which wears the SSD")
         case .memory: L("メモリが足りません", "Memory is running out")
         case .battery: L("電池の残りが少なくなっています", "Battery is low")
+        case .sensorLost: L("Mac の様子を測れていません", "Cannot read your Mac's sensors")
         case .coolingDown: L("落ち着くのを待っています", "Waiting for things to settle")
         }
     }

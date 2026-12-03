@@ -27,11 +27,24 @@ struct MainView: View {
     @Bindable var state: AppState
     @State private var draft = ""
     @State private var repo = ""
+    @State private var asking = false
     @FocusState private var writing: Bool
 
     var body: some View {
         NavigationSplitView { sidebar.navigationSplitViewColumnWidth(min: 270, ideal: 300) } detail: { chat }
             .defaultFocus($writing, true)
+            .sheet(isPresented: $asking) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(L("Hugging Face からダウンロード", "Download from Hugging Face")).font(.headline)
+                    TextField(L("作者/モデル名", "author/model-name"), text: $repo).textFieldStyle(.roundedBorder)
+                    Text(L("利用条件はモデルごとに違います。", "Each model has its own license.")).font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Spacer()
+                        Button(L("やめる", "Cancel"), role: .cancel) { asking = false }.keyboardShortcut(.cancelAction)
+                        Button(L("始める", "Start")) { asking = false; state.startDownload(repo) }.keyboardShortcut(.defaultAction).disabled(repo.isEmpty)
+                    }
+                }.padding(20).frame(width: 420)
+            }
             .alert(L("お知らせ", "Notice"), isPresented: Binding(get: { state.error != nil }, set: { if !$0 { state.error = nil } })) {
                 Button("OK") { state.error = nil }
             } message: { Text(state.error ?? "") }
@@ -46,7 +59,9 @@ struct MainView: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.bar)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(.background)
+            .overlay(alignment: .bottom) { Divider() }
         }
     }
 
@@ -69,12 +84,11 @@ struct MainView: View {
                 if state.loading { ProgressView(L("読み込み中…", "Loading…")) }
                 Button(L("フォルダを選ぶ…", "Choose folder…")) { choose() }
             }
-            Section(L("ダウンロード（Hugging Face）", "Download (Hugging Face)")) {
-                TextField("mlx-community/…", text: $repo).labelsHidden()
+            Section(L("ダウンロード", "Download")) {
                 if let p = state.download {
-                    ProgressView(value: p); Button(L("中止", "Cancel")) { state.cancelDownload() }
-                } else { Button(L("ダウンロード", "Download")) { state.startDownload(repo) }.disabled(repo.isEmpty) }
-                Text(L("モデルごとの利用条件も確かめてください。", "Check each model's own license.")).font(.caption).foregroundStyle(.secondary)
+                    ProgressView(value: p) { Text("\(Int(p * 100))%").font(.caption) }
+                    Button(L("中止", "Cancel")) { state.cancelDownload() }
+                } else { Button(L("モデルをダウンロード…", "Download a model…")) { asking = true } }
             }
             Section("API") {
                 Toggle(L("ほかのアプリから使う", "Allow other apps"), isOn: Binding(get: { state.serverOn }, set: { on in Task { await state.toggleServer(on) } }))

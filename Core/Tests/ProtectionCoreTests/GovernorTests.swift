@@ -13,6 +13,8 @@ private final class Box<T>: @unchecked Sendable { var v: T; init(_ v: T) { self.
         let g = Governor(settings: .balanced, read: { Reading(chipC: 40) }, clock: { t.v })
         g.sample(); #expect(g.decision.duty == 1)
         t.v = 6; #expect(g.decision.duty == 0.2)
+        t.v = 16; #expect(g.decision.reasons == [.sensorLost])
+        g.sample(); #expect(!g.decision.isHalted)
     }
     @Test func staleHaltStaysHalted() {
         let t = Box(0.0)

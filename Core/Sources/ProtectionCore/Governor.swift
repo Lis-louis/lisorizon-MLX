@@ -12,6 +12,8 @@ public final class Governor: @unchecked Sendable {
     private let clock: @Sendable () -> TimeInterval
     /// この秒数、測定が更新されなければ「測れていない」とみなす
     public static let staleSeconds: TimeInterval = 5
+    /// この秒数を超えたら停止する
+    public static let lostSeconds: TimeInterval = 15
 
     public init(settings: ProtectionSettings, read: @escaping @Sendable () -> Reading,
                 clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
@@ -44,6 +46,7 @@ public final class Governor: @unchecked Sendable {
         let now = clock()
         return lock.withLock {
             guard let at = latestAt else { return latest }
+            if now - at > Self.lostSeconds { return Decision(duty: 0, reasons: latest.reasons + [.sensorLost]) }
             guard now - at <= Self.staleSeconds, !latest.isHalted else {
                 return latest.isHalted ? latest : Decision(duty: engine.settings.minDuty)
             }

@@ -21,7 +21,7 @@ public struct Reading: Sendable, Equatable {
 
 /// 止めている理由（言葉は画面側で日本語・英語にする）
 public enum HaltReason: Sendable, Equatable, Hashable {
-    case chipHot, systemHot, swap, memory, battery, coolingDown
+    case chipHot, systemHot, swap, memory, battery, coolingDown, sensorLost
 }
 
 public struct Decision: Sendable, Equatable {
@@ -50,8 +50,9 @@ public struct ProtectionEngine: Sendable {
                 let ratio = min(1, (chip - s.startC) / (s.slowestC - s.startC))
                 result = 1 - ratio * (1 - s.minDuty)
             }
-        } else if r.thermal == .fair {
-            result = max(s.minDuty, 0.5)
+        } else {
+            // 温度が読めないときは、全速にしない
+            result = r.thermal == .nominal ? 0.5 : 0.3
         }
         // メモリが少し足りないときは、温度にかかわらず半分まで
         if r.memory == .warning { result = min(result, 0.5) }
@@ -99,8 +100,8 @@ public struct ProtectionEngine: Sendable {
 
 /// 計算にかかった時間から、次の計算までに休む時間を出す。
 public enum Pacing {
-    public static func rest(work: TimeInterval, duty: Double, cap: TimeInterval = 10) -> TimeInterval {
+    public static func rest(work: TimeInterval, duty: Double) -> TimeInterval {
         guard work > 0, duty < 1 else { return 0 }
-        return min(cap, work * (1 / max(duty, 0.01) - 1))
+        return work * (1 / max(duty, 0.01) - 1)
     }
 }

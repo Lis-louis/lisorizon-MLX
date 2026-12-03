@@ -26,9 +26,9 @@ import Testing
         var e = engine()
         #expect(e.update(Reading(chipC: 90), now: 0).reasons == [.chipHot])
         #expect(e.update(Reading(chipC: 85), now: 1).isHalted)
-        #expect(e.update(Reading(chipC: 75), now: 2).isHalted)
-        #expect(e.update(Reading(chipC: 75), now: 121).isHalted)
-        let back = e.update(Reading(chipC: 75), now: 122)
+        #expect(e.update(Reading(chipC: 74), now: 2).isHalted)
+        #expect(e.update(Reading(chipC: 74), now: 121).isHalted)
+        let back = e.update(Reading(chipC: 74), now: 122)
         #expect(!back.isHalted && back.duty < 0.3)
     }
     @Test func reheatingRestartsTheWait() {
@@ -45,7 +45,9 @@ import Testing
         _ = e.update(Reading(chipC: 89), now: 0)
         #expect(e.update(Reading(chipC: nil), now: 1).duty > 0.2)     // 遅いまま残らない
         var f = engine()
-        #expect(f.update(Reading(chipC: nil, thermal: .fair), now: 0).duty == 0.5)
+        #expect(f.update(Reading(chipC: nil, thermal: .fair), now: 0).duty == 0.3)
+        var h = engine()
+        #expect(h.update(Reading(chipC: nil), now: 0).duty == 0.5)     // 正常に見えても全速にしない
         #expect(f.update(Reading(chipC: nil, thermal: .serious), now: 1).reasons == [.systemHot])
     }
     @Test func lostSensorDoesNotHaltForever() {
@@ -81,6 +83,6 @@ import Testing
         #expect(Pacing.rest(work: 1, duty: 1) == 0)
         #expect(Pacing.rest(work: 1, duty: 0.5) == 1)
         #expect(abs(Pacing.rest(work: 0.1, duty: 0.2) - 0.4) < 1e-9)
-        #expect(Pacing.rest(work: 100, duty: 0.1) == 10)
+        #expect(abs(Pacing.rest(work: 100, duty: 0.1) - 900) < 1e-6)     // 長い計算のあとも十分休む
     }
 }

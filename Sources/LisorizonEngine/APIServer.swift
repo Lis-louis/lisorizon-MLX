@@ -10,7 +10,7 @@ public final class APIServer: @unchecked Sendable {
     private let port: UInt16
     private let provider: Provider
     private var listener: NWListener?      // queue の中だけで触る
-    private var open = 0                   // queue の中だけで触る
+    private var sessions: [ObjectIdentifier: Session] = [:]   // queue の中だけで触る
     private static let maxConnections = 32
 
     public init(port: UInt16, provider: @escaping Provider) { self.port = port; self.provider = provider }
@@ -35,19 +35,24 @@ public final class APIServer: @unchecked Sendable {
         }
         queue.sync { listener = l }
     }
-    public func stop() { queue.sync { listener?.cancel(); listener = nil } }
+    public func stop() {
+        queue.sync {
+            listener?.cancel(); listener = nil
+            for s in sessions.values { s.task?.cancel(); s.connection.cancel() }
+        }
+    }
 
     private func accept(_ c: NWConnection) {
-        guard open < Self.maxConnections else { c.cancel(); return }
-        open += 1
+        guard sessions.count < Self.maxConnections else { c.cancel(); return }
         let session = Session(c)
+        sessions[ObjectIdentifier(session)] = session
         let once = Once()
         c.stateUpdateHandler = { @Sendable [weak self] state in
             switch state {
             case .failed, .cancelled:
                 guard once.first() else { return }
                 session.task?.cancel()
-                self?.open -= 1
+                self?.sessions[ObjectIdentifier(session)] = nil
                 c.stateUpdateHandler = nil
             default: break
             }
@@ -76,7 +81,7 @@ public final class APIServer: @unchecked Sendable {
     /// 相手が切ったら生成をやめる
     private func watchForClose(_ s: Session) {
         s.connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { @Sendable [weak self] _, _, complete, error in
-            if error != nil { s.connection.cancel() } else if !complete { self?.watchForClose(s) }
+            if error != nil || complete { s.connection.cancel() } else { self?.watchForClose(s) }
         }
     }
 

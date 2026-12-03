@@ -30,7 +30,7 @@ public struct ProtectionSettings: Codable, Sendable, Equatable {
 
     public static let gentle = ProtectionSettings(startC: 70, slowestC: 82, haltC: 85, resumeC: 70, minDuty: 0.2, maxRise: 0.03,
                                                   swapHaltGB: 2, cooldownSeconds: 120, batteryFloorPercent: 30)
-    public static let balanced = ProtectionSettings(startC: 80, slowestC: 89, haltC: 90, resumeC: 80, minDuty: 0.2, maxRise: 0.03,
+    public static let balanced = ProtectionSettings(startC: 75, slowestC: 85, haltC: 90, resumeC: 75, minDuty: 0.2, maxRise: 0.03,
                                                     swapHaltGB: 4, cooldownSeconds: 120, batteryFloorPercent: 20)
     /// 利用者が変えられる一番ゆるい値
     public static let loosest = ProtectionSettings(startC: 88, slowestC: 94, haltC: 95, resumeC: 88, minDuty: 0.5, maxRise: 0.1,

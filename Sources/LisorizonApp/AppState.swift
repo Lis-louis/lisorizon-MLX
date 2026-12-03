@@ -35,6 +35,8 @@ struct Message: Identifiable { let id = UUID(); var role: String, text: String, 
     private var job: Task<Void, Never>?
     private var downloadJob: Task<Void, Never>?
     private var swapHaltSince: Date?
+    private var closing = false
+    private var switching = false
 
     init() {
         let p = Preset(rawValue: UserDefaults.standard.string(forKey: "preset") ?? "") ?? .balanced
@@ -56,8 +58,11 @@ struct Message: Identifiable { let id = UUID(); var role: String, text: String, 
             let since = swapHaltSince ?? Date(); swapHaltSince = since
             if Date().timeIntervalSince(since) > 30 {
                 swapHaltSince = nil
-                error = L("Mac を守るため、モデルをメモリから降ろしました。", "The model was unloaded to protect your Mac.")
-                Task { await unload() }
+                Task {
+                    await unload()
+                    error = L("Mac を守るため、モデルをメモリから降ろしました。ほかの重いアプリを閉じるか、Mac を再起動してください。",
+                              "The model was unloaded to protect your Mac. Close other heavy apps or restart your Mac.")
+                }
             }
         } else { swapHaltSince = nil }
     }
@@ -69,6 +74,10 @@ struct Message: Identifiable { let id = UUID(); var role: String, text: String, 
             guard fm.fileExists(atPath: u.appending(path: "config.json").path) else { return nil }
             let weights = ((try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: [.fileSizeKey])) ?? []).filter { $0.pathExtension == "safetensors" }
             guard !weights.isEmpty else { return nil }
+            // 分かれたモデルは、全部そろっているものだけ出す（ダウンロードの途中を出さない）
+            if let d = try? Data(contentsOf: u.appending(path: "model.safetensors.index.json")),
+               let map = (try? JSONSerialization.jsonObject(with: d) as? [String: Any])?["weight_map"] as? [String: String],
+               !Set(map.values).isSubset(of: Set(weights.map(\.lastPathComponent))) { return nil }
             let bytes = weights.reduce(0) { $0 + ((try? $1.resolvingSymlinksInPath().resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
             return LocalModel(name: u.lastPathComponent, url: u, gb: Double(bytes) / 1_073_741_824)
         }
@@ -92,21 +101,36 @@ struct Message: Identifiable { let id = UUID(); var role: String, text: String, 
         loading = true
         defer { loading = false }
         await unload()
-        do { engine = try await Engine(name: m.name, directory: m.url); loaded = m }
+        do {
+            let e = try await Engine(name: m.name, directory: m.url)
+            // 読み込んでいる間に危なくなったら使わない（熱だけなら、冷えるのを待てばよい）
+            let why = governor.decision.reasons
+            if closing || why.contains(.swap) || why.contains(.memory) {
+                await e.close()
+                if !closing { error = L("メモリが足りないため、読み込みをやめました。", "Loading stopped because memory is low.") }
+                return
+            }
+            engine = e; loaded = m
+        }
         catch { self.error = L("モデルを読み込めませんでした：", "Could not load the model: ") + error.localizedDescription }
     }
     func unload() async {
         stop()
-        let old = engine
+        var old = engine
         engine = nil; loaded = nil
-        await old?.drain()
+        await old?.close()
+        old = nil
         Engine.releaseMemory()
     }
 
     func send(_ text: String) {
         guard let engine, !generating, !text.isEmpty else { return }
         messages.append(Message(role: "user", text: text))
-        let turns = messages.filter { !$0.text.isEmpty }.map { ["role": $0.role, "content": $0.text] }
+        var turns: [[String: String]] = []
+        for m in messages {
+            if m.role == "user", turns.last?["role"] == "user" { turns.removeLast() }
+            if !m.text.isEmpty { turns.append(["role": m.role, "content": m.text]) }
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: ["messages": turns]), let request = try? ChatRequest(json: data) else { return }
         messages.append(Message(role: "assistant", text: ""))
         let index = messages.count - 1
@@ -129,6 +153,9 @@ struct Message: Identifiable { let id = UUID(); var role: String, text: String, 
     func clear() { guard !generating else { return }; messages = [] }
 
     func toggleServer(_ on: Bool) async {
+        guard !switching else { return }
+        switching = true
+        defer { switching = false }
         server?.stop(); server = nil; serverOn = false
         guard on else { return }
         let governor = self.governor
@@ -169,5 +196,11 @@ struct Message: Identifiable { let id = UUID(); var role: String, text: String, 
     }
 
     /// GPU の計算が終わってから閉じる
-    func shutdown() async { server?.stop(); downloadJob?.cancel(); await unload(); governor.stop() }
+    func shutdown() async {
+        closing = true
+        server?.stop(); downloadJob?.cancel()
+        await unload()
+        while loading { try? await Task.sleep(for: .milliseconds(100)) }
+        governor.stop()
+    }
 }

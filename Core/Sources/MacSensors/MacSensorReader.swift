@@ -17,6 +17,12 @@ public final class MacSensorReader: @unchecked Sendable {
             self.lock.withLock { self.memory = event.contains(.critical) ? .critical : event.contains(.warning) ? .warning : .normal }
         }
         source.resume()
+        // 通知は変わったときだけ来るので、起動時の値は自分で読む
+        var level: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        if sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 {
+            lock.withLock { memory = level >= 4 ? .critical : level >= 2 ? .warning : .normal }
+        }
     }
     deinit { source.cancel() }
 

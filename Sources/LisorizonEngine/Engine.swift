@@ -57,6 +57,10 @@ public final class Engine: Sendable {
     public let name: String
     private let container: ModelContainer
     private let turn = Turnstile()
+    private let jobs = Jobs()
+    /// 長すぎる会話はメモリを使い切るので断る（字句数）
+    public static let maxPrompt = 16_384
+    public static let maxOutput = 8_192
 
     public init(name: String, directory: URL) async throws {
         self.name = name
@@ -64,9 +68,15 @@ public final class Engine: Sendable {
         Memory.cacheLimit = 512 * 1024 * 1024
     }
 
+    /// 実行中と順番待ちの生成をすべて取り消し、終わるまで待つ。以後の生成は断る
+    public func close() async {
+        jobs.close()
+        await drain()
+    }
+
     /// 動いている生成が終わるまで待つ。アプリを閉じる前に呼ぶ（GPU の途中で閉じると落ちる）
     public func drain() async {
-        try? await turn.enter()
+        guard (try? await turn.enter()) != nil else { return }
         MLX.Stream.defaultStream.synchronize()
         await turn.leave()
     }
@@ -84,15 +94,20 @@ public final class Engine: Sendable {
                     continuation.finish()
                 } catch { continuation.finish(throwing: error) }
             }
-            continuation.onTermination = { _ in task.cancel() }
+            let id = UUID()
+            if !self.jobs.add(id, task) { task.cancel() }
+            continuation.onTermination = { _ in task.cancel(); self.jobs.remove(id) }
         }
     }
 
     private func run(_ request: ChatRequest, pacer: any Pacer, emit: @Sendable (GenerationEvent) -> Void) async throws {
         pacer.rest(afterWork: 0) { Task.isCancelled }   // 停止中なら始めない
         try Task.checkCancellation()
+        guard !jobs.isClosed else { throw CancellationError() }
         let messages: [[String: any Sendable]] = request.messages.map { ["role": $0.role, "content": $0.content] }
         let input = try await container.prepare(input: UserInput(messages: messages))
+        let promptCount = input.text.tokens.size
+        guard promptCount <= Self.maxPrompt else { throw APIError(400, "the conversation is too long (\(promptCount) tokens; limit \(Self.maxPrompt))") }
         let config = await container.configuration
         let lastChunk = LapTimer()
         // 長い入力も小さく区切り、区切りごとに GPU を待って休む
@@ -101,7 +116,7 @@ public final class Engine: Sendable {
             pacer.rest(afterWork: lastChunk.lap()) { Task.isCancelled }
             _ = lastChunk.lap()
         })
-        let parameters = GenerateParameters(maxTokens: request.maxTokens ?? 4096, temperature: request.temperature, topP: request.topP, prefill: prefill)
+        let parameters = GenerateParameters(maxTokens: min(request.maxTokens ?? 4096, Self.maxOutput), temperature: request.temperature, topP: request.topP, prefill: prefill)
         let boxed = Box(input)
         let (stream, job, promptTail) = try await container.perform { context in
             let input = boxed.value
@@ -132,7 +147,7 @@ public final class Engine: Sendable {
         for out in router.finish() { emit(out) }
         var reason = "stop"
         if let info, case .length = info.stopReason { reason = "length" }
-        let usage = Usage(prompt: info?.promptTokenCount ?? 0, completion: info?.generationTokenCount ?? router.chunks)
+        let usage = Usage(prompt: promptCount, completion: info?.generationTokenCount ?? router.chunks)
         emit(.finished(reason: reason, usage: usage, tokensPerSecond: info?.tokensPerSecond ?? 0))
     }
 }
@@ -180,6 +195,20 @@ private struct OutputRouter {
 }
 
 private final class Box<T>: @unchecked Sendable { let value: T; init(_ value: T) { self.value = value } }
+
+private final class Jobs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tasks: [UUID: Task<Void, Never>] = [:]
+    private var closed = false
+    var isClosed: Bool { lock.withLock { closed } }
+    /// 閉じたあとなら false
+    func add(_ id: UUID, _ t: Task<Void, Never>) -> Bool { lock.withLock { if closed { return false }; tasks[id] = t; return true } }
+    func remove(_ id: UUID) { lock.withLock { tasks[id] = nil } }
+    func close() {
+        let all = lock.withLock { closed = true; defer { tasks = [:] }; return Array(tasks.values) }
+        for t in all { t.cancel() }
+    }
+}
 
 private final class LapTimer: @unchecked Sendable {
     private let lock = NSLock()
