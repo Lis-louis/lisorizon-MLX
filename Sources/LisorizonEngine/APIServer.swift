@@ -124,9 +124,9 @@ public final class APIServer: @unchecked Sendable {
                     if chat.includeUsage { try await s.send(OpenAIJSON.usageChunk(id: id, model: model, created: created, usage: usage)) }
                 }
             }
-            try await s.send(OpenAIJSON.doneEvent, last: true)
-        } catch { }
-        s.connection.cancel()
+            try await s.send(OpenAIJSON.doneEvent)
+            s.finish()
+        } catch { s.connection.cancel() }
     }
 }
 
@@ -137,19 +137,23 @@ private final class Session: @unchecked Sendable {
     var task: Task<Void, Never>? { get { lock.withLock { stored } } set { lock.withLock { stored = newValue } } }
     init(_ c: NWConnection) { connection = c }
 
-    func send(_ data: Data, last: Bool = false) async throws {
+    func send(_ data: Data) async throws {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
-            connection.send(content: data, contentContext: last ? .finalMessage : .defaultMessage, isComplete: last, completion: .contentProcessed { @Sendable e in
+            connection.send(content: data, completion: .contentProcessed { @Sendable e in
                 if let e { c.resume(throwing: e) } else { c.resume() }
             })
         }
+    }
+    /// 送り終えたことを伝え、相手が受け取る時間を置いてから閉じる（すぐ切ると最後の分が届かないことがある）
+    func finish() {
+        connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .idempotent)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [connection] in connection.cancel() }
     }
     func reply(_ status: Int, _ body: Data) async {
         let names = [200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 411: "Length Required", 413: "Content Too Large",
                      431: "Request Header Fields Too Large", 500: "Internal Server Error", 503: "Service Unavailable"]
         let head = "HTTP/1.1 \(status) \(names[status] ?? "Error")\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-        try? await send(Data(head.utf8) + body, last: true)
-        connection.cancel()
+        do { try await send(Data(head.utf8) + body); finish() } catch { connection.cancel() }
     }
 }
 

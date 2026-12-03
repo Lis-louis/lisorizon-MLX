@@ -27,17 +27,27 @@ struct MainView: View {
     @Bindable var state: AppState
     @State private var draft = ""
     @State private var repo = ""
+    @FocusState private var writing: Bool
 
     var body: some View {
         NavigationSplitView { sidebar.navigationSplitViewColumnWidth(min: 270, ideal: 300) } detail: { chat }
+            .defaultFocus($writing, true)
             .alert(L("お知らせ", "Notice"), isPresented: Binding(get: { state.error != nil }, set: { if !$0 { state.error = nil } })) {
                 Button("OK") { state.error = nil }
             } message: { Text(state.error ?? "") }
     }
 
     private var sidebar: some View {
+        VStack(spacing: 0) {
+            // 売りの中心なので、いつも見える所に置く
+            Form { Section(L("Mac の保護", "Mac protection")) { ProtectionView(state: state) } }
+                .formStyle(.grouped).scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
+            settings
+        }
+    }
+
+    private var settings: some View {
         Form {
-            Section(L("Mac の保護", "Mac protection")) { ProtectionView(state: state) }
             Section(L("モデル", "Models")) {
                 ForEach(state.models) { m in
                     HStack {
@@ -90,7 +100,7 @@ struct MainView: View {
             }
             Divider()
             HStack(alignment: .bottom) {
-                TextField(L("メッセージ", "Message"), text: $draft, axis: .vertical).lineLimit(1...6).textFieldStyle(.roundedBorder).onSubmit(submit)
+                TextField(L("メッセージ", "Message"), text: $draft, axis: .vertical).lineLimit(1...6).textFieldStyle(.roundedBorder).focused($writing).onSubmit(submit)
                 if state.generating { Button(L("止める", "Stop")) { state.stop() } }
                 else { Button(L("送る", "Send"), action: submit).disabled(state.loaded == nil || draft.isEmpty) }
             }.padding()

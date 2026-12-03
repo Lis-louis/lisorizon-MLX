@@ -45,6 +45,7 @@ struct Message: Identifiable { let id = UUID(); var role: String, text: String, 
             ?? URL.applicationSupportDirectory.appending(path: "lisorizon-MLX/models")
         governor.start()
         refresh()
+        Task { await self.applyLaunchArguments() }
         Task { while !Task.isCancelled { self.tick(); try? await Task.sleep(for: .seconds(1)) } }
     }
 
@@ -159,6 +160,13 @@ struct Message: Identifiable { let id = UUID(); var role: String, text: String, 
         }
     }
     func cancelDownload() { downloadJob?.cancel() }
+
+    /// 起動の指定：-loadModel <モデル名>（読み込む）・-serve YES（API を始める）
+    private func applyLaunchArguments() async {
+        let d = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        if (d["serve"] as? String) == "YES" { await toggleServer(true) }
+        if let name = d["loadModel"] as? String, let m = models.first(where: { $0.name == name }) { await load(m) }
+    }
 
     /// GPU の計算が終わってから閉じる
     func shutdown() async { server?.stop(); downloadJob?.cancel(); await unload(); governor.stop() }
