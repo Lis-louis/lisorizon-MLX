@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Assets/icon.png" width="128" alt="lisorizon-MLX アイコン">
+  <img src="Assets/app-icon.png" width="128" alt="lisorizon-MLX アイコン">
 </p>
 
 <h1 align="center">lisorizon-MLX — Mac を守ることを優先するローカル AI</h1>
@@ -137,7 +137,7 @@ Assets/                   アイコンと lisorizon のロゴ
 
 | 対象 | ライセンス |
 |---|---|
-| コード（`Sources/`、`Core/`、`scripts/`）とアプリのアイコン（`Assets/icon.png`） | [MIT License](LICENSE) |
+| コード（`Sources/`、`Core/`、`scripts/`）とアプリのアイコン（`Assets/app-icon.png`） | [MIT License](LICENSE) |
 | **lisorizon のロゴ**（`Assets/lisorizon_logo.png`） | **MIT ではなく独自ライセンス**：[ロゴの利用ガイドライン](BRAND_GUIDELINES.md#日本語) |
 | アプリが使っている部品 | [それぞれのライセンス](THIRD_PARTY_LICENSES.txt)（MIT、Apache 2.0 など） |
 | AI モデル | 含まれていません。条件はモデルごとに違います |
