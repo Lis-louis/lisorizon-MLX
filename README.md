@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="Assets/icon.png" width="128" alt="lisorizon-MLX icon">
+  <img src="Assets/app-icon.png" width="128" alt="lisorizon-MLX icon">
 </p>
 
 <h1 align="center">lisorizon-MLX — local AI that protects your Mac first</h1>
@@ -137,7 +137,7 @@ Assets/                   icon and lisorizon logo
 
 | What | License |
 |---|---|
-| Code (`Sources/`, `Core/`, `scripts/`) and the app icon (`Assets/icon.png`) | [MIT License](LICENSE) |
+| Code (`Sources/`, `Core/`, `scripts/`) and the app icon (`Assets/app-icon.png`) | [MIT License](LICENSE) |
 | **The lisorizon logo** (`Assets/lisorizon_logo.png`) | **Custom terms, not MIT**: [Logo Guidelines](BRAND_GUIDELINES.md#english) |
 | Components used by the app | [Their own licenses](THIRD_PARTY_LICENSES.txt) (MIT, Apache 2.0 and others) |
 | AI models | Not included. Each model has its own terms |
