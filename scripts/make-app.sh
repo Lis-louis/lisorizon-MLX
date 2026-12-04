@@ -7,10 +7,9 @@ rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
 cp "$P/LisorizonApp" "$A/Contents/MacOS/lisorizon-MLX"
 for b in "$P"/*.bundle; do cp -R "$b" "$A/Contents/Resources/"; done
 I=build/icon.iconset; rm -rf "$I"; mkdir -p "$I"
-swift scripts/make-icon.swift build/icon.png
 for z in 16 32 128 256 512; do
-  sips -z $z $z build/icon.png --out "$I/icon_${z}x${z}.png" >/dev/null
-  sips -z $((z*2)) $((z*2)) build/icon.png --out "$I/icon_${z}x${z}@2x.png" >/dev/null
+  sips -z $z $z Assets/icon.png --out "$I/icon_${z}x${z}.png" >/dev/null
+  sips -z $((z*2)) $((z*2)) Assets/icon.png --out "$I/icon_${z}x${z}@2x.png" >/dev/null
 done
 iconutil -c icns "$I" -o "$A/Contents/Resources/AppIcon.icns"
 cp LICENSE "$A/Contents/Resources/LICENSE.txt"
