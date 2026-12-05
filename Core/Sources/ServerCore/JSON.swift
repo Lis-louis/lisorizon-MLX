@@ -36,7 +36,8 @@ public indirect enum JSON: Sendable, Equatable {
         case .null: NSNull()
         case .bool(let v): v
         case .int(let v): v
-        case .double(let v): v
+        // 8.8 が 8.8000000000000007 と書かれないよう、短い十進の形で渡す
+        case .double(let v): v.isFinite ? NSDecimalNumber(string: "\(v)") : NSNull()
         case .string(let v): v
         case .array(let v): v.map(\.any)
         case .object(let v): v.mapValues(\.any)

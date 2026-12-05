@@ -183,6 +183,9 @@ import Testing
         #expect(try Access.caller(authorization: "bearer \(s2)", keys: [key, plain], required: true).canManage == false)
         #expect(APIKey.make(name: "x").secret != APIKey.make(name: "x").secret)
     }
+    @Test func shortNumbers() {
+        #expect(JSON.object(["a": .double(8.8), "b": .double(.nan)]).text == #"{"a":8.8,"b":null}"#)
+    }
     @Test func manageBody() throws {
         #expect(try ManageRequest(json: Data()).model == nil)
         #expect(try ManageRequest(json: Data(#"{"model":"m"}"#.utf8)).model == "m")
