@@ -13,9 +13,16 @@ public struct ServerContext: Sendable {
     /// Mac の保護の様子（status で返す）
     public var protection: @Sendable () -> JSON
     public var version: String
+    /// Hugging Face からモデルを取り始める（"作者/名前"）
+    public var pull: @Sendable (String) async throws -> Void
+    /// 取得の様子（status で返す。無ければ null）
+    public var download: @Sendable () -> JSON
     public init(pool: ModelPool, pacer: @escaping @Sendable () -> any Pacer, access: @escaping @Sendable () -> (keys: [APIKey], required: Bool, autoLoad: Bool),
-                protection: @escaping @Sendable () -> JSON, version: String) {
+                protection: @escaping @Sendable () -> JSON, version: String,
+                pull: @escaping @Sendable (String) async throws -> Void = { _ in throw APIError(404, "not supported") },
+                download: @escaping @Sendable () -> JSON = { .null }) {
         self.pool = pool; self.pacer = pacer; self.access = access; self.protection = protection; self.version = version
+        self.pull = pull; self.download = download
     }
 }
 
@@ -114,8 +121,9 @@ public final class APIServer: @unchecked Sendable {
                 let list = access.autoLoad ? await pool.models.map { ($0.name, loaded.contains($0.name)) } : loaded.sorted().map { ($0, true) }
                 await s.reply(200, OpenAIJSON.models(list))
             case ("POST", "/v1/chat/completions"):
-                let chat = try ChatRequest(json: r.body)
+                var chat = try ChatRequest(json: r.body)
                 let lease = try await pool.lease(chat.model, autoLoad: access.autoLoad)
+                chat.contextLimit = await pool.contextLimit(lease.engine.name, task: chat.task)
                 do { try await complete(chat, lease.engine, caller.priority, s) } catch { await pool.release(lease); throw error }
                 await pool.release(lease)
             case ("GET", "/api/v1/status"):
@@ -125,6 +133,11 @@ public final class APIServer: @unchecked Sendable {
                 guard let name = try ManageRequest(json: r.body).model else { throw APIError(400, "model is required") }
                 try await pool.load(name)
                 await s.reply(200, OpenAIJSON.data(await status().any as? [String: Any] ?? [:]))
+            case ("POST", "/api/v1/models/pull"):
+                guard caller.canManage else { throw APIError(403, "this API key cannot download models") }
+                guard let name = try ManageRequest(json: r.body).model else { throw APIError(400, "model is required (author/name)") }
+                try await context.pull(name)
+                await s.reply(200, OpenAIJSON.data(["started": true, "model": name]))
             case ("POST", "/api/v1/models/unload"):
                 guard caller.canManage else { throw APIError(403, "this API key cannot load or unload models") }
                 if let name = try ManageRequest(json: r.body).model { await pool.unload(name) } else { await pool.unloadAll() }
@@ -144,10 +157,13 @@ public final class APIServer: @unchecked Sendable {
             let l = loaded.first { $0.name == m.name }
             models.append(.object(["id": .string(m.name), "size_gb": .double((m.gb * 10).rounded() / 10), "fits": .bool(await pool.fits(m)),
                                    "state": .string(l == nil ? "not_loaded" : l!.loading ? "loading" : l!.busy ? "busy" : "loaded"),
-                                   "vision": .bool(l?.vision ?? false)]))
+                                   "vision": .bool(l?.vision ?? false),
+                                   "context": .object(["chat": .int(await pool.contextLimit(m.name, task: .chat)),
+                                                       "work": .int(await pool.contextLimit(m.name, task: .work))])]))
         }
         return .object(["version": .string(context.version), "protection": context.protection(), "models": .array(models),
-                        "waiting": .int(await pool.gate.waitingCount)])
+                        "recent": (await pool.recent).map { .string($0) } ?? .null,
+                        "waiting": .int(await pool.gate.waitingCount), "download": context.download()])
     }
 
     private func complete(_ chat: ChatRequest, _ engine: Engine, _ priority: Priority, _ s: Session) async throws {
@@ -176,9 +192,9 @@ public final class APIServer: @unchecked Sendable {
                 case .text(let t): try await s.send(OpenAIJSON.chunk(id: id, model: model, created: created, delta: ["content": t]))
                 case .reasoning(let t): try await s.send(OpenAIJSON.chunk(id: id, model: model, created: created, delta: ["reasoning_content": t]))
                 case .toolCalls(let c): try await s.send(OpenAIJSON.chunk(id: id, model: model, created: created, delta: OpenAIJSON.toolCallsDelta(c)))
-                case .finished(let reason, let usage, _):
+                case .finished(let reason, let usage, let speed):
                     try await s.send(OpenAIJSON.chunk(id: id, model: model, created: created, delta: [:], finish: reason))
-                    if chat.includeUsage { try await s.send(OpenAIJSON.usageChunk(id: id, model: model, created: created, usage: usage)) }
+                    if chat.includeUsage { try await s.send(OpenAIJSON.usageChunk(id: id, model: model, created: created, usage: usage, tokensPerSecond: speed)) }
                 }
             }
             try await s.send(OpenAIJSON.doneEvent)

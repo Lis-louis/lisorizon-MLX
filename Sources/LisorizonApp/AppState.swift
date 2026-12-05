@@ -1,3 +1,5 @@
+import AgentCore
+import AppKit
 import Foundation
 import Hub
 import LisorizonEngine
@@ -5,8 +7,6 @@ import MacSensors
 import Observation
 import ProtectionCore
 import ServerCore
-
-struct Message: Identifiable { let id = UUID(); var role: String, text: String, thinking = "" }
 
 /// モデルを画像の形で読み込むか
 enum VisionMode: String, CaseIterable, Identifiable {
@@ -19,60 +19,80 @@ enum VisionMode: String, CaseIterable, Identifiable {
 /// API が画面の処理を待たずに読むための写し
 final class Shared: @unchecked Sendable {
     private let lock = NSLock()
-    private var _keys: [APIKey] = [], _required = false, _autoLoad = true, _vision: [String: Bool] = [:]
+    private var _keys: [APIKey] = [], _required = false, _autoLoad = true, _vision: [String: Bool] = [:], _download: JSON = .null
     var access: (keys: [APIKey], required: Bool, autoLoad: Bool) { lock.withLock { (_keys, _required, _autoLoad) } }
     func set(keys: [APIKey], required: Bool, autoLoad: Bool) { lock.withLock { _keys = keys; _required = required; _autoLoad = autoLoad } }
     func vision(_ name: String) -> Bool? { lock.withLock { _vision[name] } }
     func set(vision: [String: Bool]) { lock.withLock { _vision = vision } }
+    var download: JSON { lock.withLock { _download } }
+    func set(download: JSON) { lock.withLock { _download = download } }
+}
+
+/// 許可を待っている道具
+struct PendingApproval: Identifiable {
+    let id = UUID()
+    let request: ApprovalRequest
+    let answer: CheckedContinuation<ApprovalDecision, Never>
 }
 
 @MainActor @Observable final class AppState {
-    enum Preset: String, CaseIterable, Identifiable { case gentle, balanced, loosest; var id: String { rawValue }
-        var settings: ProtectionSettings { switch self { case .gentle: .gentle; case .balanced: .balanced; case .loosest: .loosest } }
-        var title: String { switch self { case .gentle: L("やさしい", "Gentle"); case .balanced: L("標準", "Balanced"); case .loosest: L("速さ優先", "Faster") } }
-    }
     static let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "dev"
-    static let defaultPort = 8081
-    /// モデルに使ってよいメモリの割合（%）の範囲
-    static let memoryRange = 50...85
 
+    // MARK: 様子
     var models: [ModelInfo] = []
     var loaded: [LoadedModel] = []
     /// 画面の会話で使うモデル
-    var chatModel: String?
+    var chatModel: String? { didSet { if let m = chatModel, m != config.chat.model { config.chat.model = m } } }
     var loadingName: String?
-    var messages: [Message] = []
-    var generating = false
     var speed: Double?
     var error: String?
     var decision = Decision(duty: 0)
     var reading = Reading()
     var download: Double?
+    var downloadName: String?
     var serverOn = false
     /// 作ったばかりの鍵（一度だけ見せる）
     var newKey: (name: String, secret: String)?
     var waiting = 0
+    /// 会話のモデルの、会話の長さの上限（ふつう・作業）
+    var limits: (chat: Int, work: Int)?
 
-    // 設定（この Mac に保存する）
-    var preset: Preset { didSet { governor.settings = preset.settings; defaults.set(preset.rawValue, forKey: "preset") } }
-    var folder: URL { didSet { defaults.set(folder.path, forKey: "folder"); refresh() } }
-    var port: Int { didSet { defaults.set(port, forKey: "port") } }
-    /// API を使う（次に開いたときも始める）
-    var apiWanted: Bool { didSet { defaults.set(apiWanted, forKey: "apiOn") } }
-    /// 頼みに書かれた名前でモデルを読み込む
-    var autoLoad: Bool { didSet { defaults.set(autoLoad, forKey: "autoLoad"); share() } }
-    var requireKey: Bool { didSet { defaults.set(requireKey, forKey: "requireKey"); share() } }
+    // MARK: 設定（config.json。CLI と同じファイル）
+    var config: AppConfig { didSet { if config != oldValue { configChanged(from: oldValue) } } }
     var keys: [APIKey] = [] { didSet { saveKeys(); share() } }
-    var memoryPercent: Int { didSet { defaults.set(memoryPercent, forKey: "memoryPercent"); applyPolicy() } }
-    var keepRunning: Bool { didSet { defaults.set(keepRunning, forKey: "keepRunning") } }
     var openAtLogin: Bool { didSet { LoginItem.set(openAtLogin) } }
-    var visionModes: [String: VisionMode] { didSet { defaults.set(visionModes.mapValues(\.rawValue), forKey: "visionModes"); share() } }
+    /// 起動の指定（-port）で決めた口。保存はしない
+    private let portOverride: Int?
+    var port: Int { portOverride ?? config.api.port }
+    var folder: URL { config.models.folder.map { URL(fileURLWithPath: $0) } ?? Paths.defaultModels }
+    var visionModes: [String: VisionMode] {
+        get { config.models.vision.compactMapValues(VisionMode.init(rawValue:)) }
+        set { config.models.vision = newValue.filter { $0.value != .auto }.mapValues(\.rawValue) }
+    }
     /// 窓を出さずに始めた（ログイン時など）
     let hidden: Bool
+    var settingsTab = SettingsTab.general
+
+    // MARK: 会話
+    var conversations: [ConversationHeader] = []
+    var current = Conversation()
+    var query = "" { didSet { reloadList() } }
+    var generating = false
+    var status: AgentStatus = .idle
+    var approval: PendingApproval?
+    /// 最後の返事の入力の字句数と上限
+    var usage: (prompt: Int, limit: Int)?
+    var attachments: [Attachment] = []
+    var memoryItems: [MemoryItem] = []
+    var mcpProblems: [String: String] = [:]
+    /// 会話ごとの「この会話では許す」
+    private var allowed: [UUID: Set<String>] = [:]
 
     let pool: ModelPool
+    let store = ConversationStore()
+    let memory = MemoryStore()
+    let mcp = MCPHub()
     private let shared = Shared()
-    private let defaults = UserDefaults.standard
     private let governor: Governor
     private var server: APIServer?
     private var job: Task<Void, Never>?
@@ -80,44 +100,97 @@ final class Shared: @unchecked Sendable {
     private var swapHaltSince: Date?
     private var closing = false
     private var switching = false
+    private var watcher: DispatchSourceFileSystemObject?
+    private let cliKey: APIKey
 
     init() {
-        let d = UserDefaults.standard
-        let args = d.volatileDomain(forName: UserDefaults.argumentDomain)
-        let p = Preset(rawValue: d.string(forKey: "preset") ?? "") ?? .balanced
+        let args = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        let cfg = ConfigFile.load() ?? Self.migrate()
+        config = cfg
         let sensors = MacSensorReader()
-        preset = p
-        governor = Governor(settings: p.settings, read: { sensors.read() })
-        folder = d.string(forKey: "folder").map { URL(fileURLWithPath: $0) }
-            ?? URL.applicationSupportDirectory.appending(path: "lisorizon-MLX/models")
-        // 起動の指定（-port 18081 など）も読めるよう、文字の数も受ける
-        port = d.object(forKey: "port") != nil && (1024...65535).contains(d.integer(forKey: "port")) ? d.integer(forKey: "port") : Self.defaultPort
-        apiWanted = d.bool(forKey: "apiOn")
-        autoLoad = d.object(forKey: "autoLoad") as? Bool ?? true
-        requireKey = d.bool(forKey: "requireKey")
-        memoryPercent = d.object(forKey: "memoryPercent") != nil ? min(max(d.integer(forKey: "memoryPercent"), Self.memoryRange.lowerBound), Self.memoryRange.upperBound) : 70
-        keepRunning = d.bool(forKey: "keepRunning")
+        governor = Governor(settings: cfg.protection.level.settings, read: { sensors.read() })
+        // 起動の指定（-port 18081 など）。文字でも数でも受ける
+        let p = (args["port"] as? String).flatMap(Int.init) ?? (args["port"] as? Int)
+        portOverride = p.flatMap { (1024...65535).contains($0) ? $0 : nil }
         openAtLogin = LoginItem.isOn
-        visionModes = ((d.dictionary(forKey: "visionModes") as? [String: String]) ?? [:]).compactMapValues(VisionMode.init(rawValue:))
         hidden = (args["hidden"] as? String) == "YES"
         pool = ModelPool(policy: .init(budgetGB: 1))
+        cliKey = CLIToken.key()
         keys = Self.loadKeys()
+        chatModel = nil
+        try? ConfigFile.save(config)
         share()
         applyPolicy()
         governor.start()
         refresh()
+        reloadList()
+        memoryItems = memory.items
+        watchConfig()
         if openAtLogin { LoginItem.set(true) }   // アプリを動かしたときに場所を直す
+        // CLI の「lisorizon serve」：API を始める
+        DistributedNotificationCenter.default().addObserver(forName: .init("com.lisorizon.mlx.serve"), object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { _ = Task { await self.toggleServer(true, remember: false) } }
+        }
+        // CLI が保存した会話も一覧に出す
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { self.reloadList(); self.reloadMemory() }
+        }
         Task { await self.applyLaunchArguments() }
         Task { while !Task.isCancelled { await self.tick(); try? await Task.sleep(for: .seconds(1)) } }
     }
 
+    /// 前の版（UserDefaults）の設定を移す
+    private static func migrate() -> AppConfig {
+        let d = UserDefaults.standard
+        var c = AppConfig()
+        if let p = d.string(forKey: "preset"), let l = ProtectionLevel(rawValue: p) { c.protection.level = l }
+        c.models.folder = d.string(forKey: "folder")
+        if d.object(forKey: "port") != nil, (1024...65535).contains(d.integer(forKey: "port")) { c.api.port = d.integer(forKey: "port") }
+        c.api.enabled = d.bool(forKey: "apiOn")
+        c.api.autoLoad = d.object(forKey: "autoLoad") as? Bool ?? true
+        c.api.requireKey = d.bool(forKey: "requireKey")
+        if d.object(forKey: "memoryPercent") != nil { c.models.memoryPercent = d.integer(forKey: "memoryPercent") }
+        c.general.keepRunning = d.bool(forKey: "keepRunning")
+        c.models.vision = (d.dictionary(forKey: "visionModes") as? [String: String]) ?? [:]
+        return c.normalized
+    }
+
+    private func configChanged(from old: AppConfig) {
+        let n = config.normalized
+        if n != config { config = n; return }
+        try? ConfigFile.save(config)
+        if old.protection.level != config.protection.level { governor.settings = config.protection.level.settings }
+        if old.models.folder != config.models.folder { refresh() }
+        if old.models != config.models || old.chat.contextMode != config.chat.contextMode || old.chat.contextTokens != config.chat.contextTokens
+            || old.chat.growForWork != config.chat.growForWork { applyPolicy() }
+        share()
+    }
+
+    /// CLI などが設定のファイルを書きかえたら読み直す
+    private func watchConfig() {
+        let dir = Paths.home
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fd = Darwin.open(dir.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write], queue: .main)
+        src.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let c = ConfigFile.load(), c != self.config else { return }
+                self.config = c
+            }
+        }
+        src.setCancelHandler { Darwin.close(fd) }
+        src.resume()
+        watcher = src
+    }
+
     private func share() {
-        shared.set(keys: keys, required: requireKey, autoLoad: autoLoad)
+        shared.set(keys: keys + [cliKey], required: config.api.requireKey, autoLoad: config.api.autoLoad)
         shared.set(vision: visionModes.compactMapValues(\.flag))
     }
 
     var memoryGB: Double { Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824 }
-    var budgetGB: Double { memoryGB * Double(memoryPercent) / 100 }
+    var budgetGB: Double { memoryGB * Double(config.models.memoryPercent) / 100 }
     /// 大きすぎるモデルは読み込まない（スワップを防ぐ）
     func fits(_ m: ModelInfo) -> Bool { PoolPlanner.cost(m.gb) <= budgetGB }
 
@@ -127,7 +200,7 @@ final class Shared: @unchecked Sendable {
             let why = governor.decision.reasons
             if why.contains(.swap) || why.contains(.memory) { return L("メモリが足りないため、読み込めません。", "Memory is low, so the model was not loaded.") }
             return nil
-        })
+        }, contextMode: config.chat.contextMode, contextTokens: config.chat.contextTokens, growForWork: config.chat.growForWork)
         let pool = self.pool
         Task { await pool.setPolicy(policy) }
     }
@@ -137,8 +210,9 @@ final class Shared: @unchecked Sendable {
         loaded = await pool.loaded
         waiting = await pool.gate.waitingCount
         let ready = loaded.filter { !$0.loading }.map(\.name)
-        if let c = chatModel, !ready.contains(c), loadingName != c { chatModel = nil }
-        if chatModel == nil { chatModel = ready.first }
+        if let c = chatModel, !ready.contains(c), loadingName != c, !generating { chatModel = nil }
+        if chatModel == nil { chatModel = ready.contains(config.chat.model ?? "") ? config.chat.model : ready.first }
+        if let m = chatModel { limits = (await pool.contextLimit(m, task: .chat), await pool.contextLimit(m, task: .work)) } else { limits = nil }
         // スワップ・メモリの停止は、休むだけでは減らない。30 秒続いたらモデルを降ろす
         if decision.reasons.contains(.swap) || decision.reasons.contains(.memory), !loaded.isEmpty {
             let since = swapHaltSince ?? Date(); swapHaltSince = since
@@ -151,29 +225,10 @@ final class Shared: @unchecked Sendable {
         } else { swapHaltSince = nil }
     }
 
+    // MARK: モデル
+
     func refresh() {
-        let fm = FileManager.default
-        func children(_ u: URL) -> [URL] { (try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? [] }
-        func model(_ u: URL) -> ModelInfo? {
-            guard fm.fileExists(atPath: u.appending(path: "config.json").path) else { return nil }
-            let weights = ((try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: [.fileSizeKey])) ?? []).filter { $0.pathExtension == "safetensors" }
-            guard !weights.isEmpty else { return nil }
-            // 分かれたモデルは、全部そろっているものだけ出す（ダウンロードの途中を出さない）
-            if let d = try? Data(contentsOf: u.appending(path: "model.safetensors.index.json")),
-               let map = (try? JSONSerialization.jsonObject(with: d) as? [String: Any])?["weight_map"] as? [String: String],
-               !Set(map.values).isSubset(of: Set(weights.map(\.lastPathComponent))) { return nil }
-            let bytes = weights.reduce(0) { $0 + ((try? $1.resolvingSymlinksInPath().resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
-            return ModelInfo(name: u.lastPathComponent, url: u, gb: Double(bytes) / 1_073_741_824)
-        }
-        var found: [ModelInfo] = [], level = [folder]
-        for _ in 0..<4 {
-            var next: [URL] = []
-            for u in level { if let m = model(u) { found.append(m) } else { next += children(u) } }
-            level = Array(next.prefix(500))
-        }
-        // 同じ名前は最初の 1 つだけ（名前で選ぶため）
-        var seen = Set<String>()
-        models = found.sorted { $0.url.path < $1.url.path }.filter { seen.insert($0.name).inserted }.sorted { $0.name < $1.name }
+        models = ModelScanner.scan(folder)
         let list = models, pool = self.pool
         Task { await pool.setCatalog(list) }
     }
@@ -203,51 +258,185 @@ final class Shared: @unchecked Sendable {
         loaded = await pool.loaded
     }
 
-    func send(_ text: String) {
-        guard let name = chatModel, !generating, !text.isEmpty else { return }
-        messages.append(Message(role: "user", text: text))
-        var turns: [[String: String]] = []
-        for m in messages {
-            if m.role == "user", turns.last?["role"] == "user" { turns.removeLast() }
-            if !m.text.isEmpty { turns.append(["role": m.role, "content": m.text]) }
-        }
-        guard let data = try? JSONSerialization.data(withJSONObject: ["messages": turns]), let request = try? ChatRequest(json: data) else { return }
-        messages.append(Message(role: "assistant", text: ""))
-        let index = messages.count - 1
-        generating = true; speed = nil
-        let pacer = GovernorPacer(governor), pool = self.pool
-        job = Task {
-            do {
-                let lease = try await pool.lease(name, autoLoad: false)
-                do {
-                    for try await event in lease.engine.generate(request, pacer: pacer) {
-                        switch event {
-                        case .text(let t): messages[index].text += t
-                        case .reasoning(let t): messages[index].thinking += t
-                        case .toolCalls: break
-                        case .finished(_, _, let s): speed = s
-                        }
-                    }
-                } catch { await pool.release(lease); throw error }
-                await pool.release(lease)
-            } catch is CancellationError {} catch let e as APIError { self.error = e.message } catch { self.error = error.localizedDescription }
-            generating = false
+    // MARK: 会話
+
+    func reloadList() { conversations = store.list(query: query) }
+
+    func newConversation(_ mode: ConversationMode, workspace: URL? = nil) {
+        guard !generating else { return }
+        current = Conversation(mode: mode, model: chatModel, workspace: workspace?.path)
+        usage = nil; attachments = []
+    }
+
+    func open(_ id: UUID) {
+        guard !generating, id != current.id, let c = store.load(id) else { return }
+        current = c; usage = nil; attachments = []
+        if let m = c.model, loaded.contains(where: { $0.name == m && !$0.loading }) { chatModel = m }
+    }
+
+    func delete(_ id: UUID) {
+        guard !(generating && id == current.id) else { return }
+        store.delete(id)
+        allowed[id] = nil
+        if current.id == id { current = Conversation(mode: current.mode, model: chatModel) }
+        reloadList()
+    }
+
+    func rename(_ id: UUID, _ title: String) {
+        let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        if current.id == id { current.title = t; save(current) }
+        else if var c = store.load(id) { c.title = t; save(c) }
+    }
+
+    private func save(_ c: Conversation) {
+        guard config.chat.saveHistory, !c.messages.isEmpty else { return }
+        try? store.save(c)
+        reloadList()
+    }
+
+    /// 作業フォルダを決める（作業モード）
+    func setWorkspace(_ url: URL) {
+        guard !generating else { return }
+        current.workspace = url.path
+        if !current.messages.isEmpty { save(current) }
+    }
+
+    func attach(_ urls: [URL]) {
+        for u in urls {
+            do { attachments.append(try Attachments.load(u)) }
+            catch { self.error = L("添えられません：", "Could not attach: ") + "\(u.lastPathComponent) — \(error)" }
         }
     }
-    func stop() { job?.cancel() }
-    func clear() { guard !generating else { return }; messages = [] }
+
+    func send(_ text: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !generating, !text.isEmpty || !attachments.isEmpty else { return }
+        run(StoredMessage(role: "user", text: text, attachments: attachments))
+        attachments = []
+    }
+
+    /// 作業フォルダの変更を点検してもらう
+    func review() {
+        guard !generating, current.mode == .work, let w = current.workspace else { return }
+        let url = URL(fileURLWithPath: w)
+        generating = true
+        Task {
+            let m = await Review.message(workspace: url)
+            generating = false
+            run(m)
+        }
+    }
+
+    /// 縮める（要約）を今すぐ行う
+    func compactNow() {
+        guard !generating, let model = chatModel, current.messages.filter({ !$0.compacted }).count > 2 else { return }
+        current.model = model
+        let start = current, ctx = toolContext(start)
+        let runner = AgentRunner(client: client, tools: [], context: ctx, host: AppHost(self, start.id))
+        generating = true
+        job = Task {
+            do {
+                let limit = await client.contextLimit(model: model, task: start.mode == .work ? .work : .chat)
+                if let (s, ids) = try await runner.summarize(start, limit: limit), current.id == start.id {
+                    current.apply(.compacted(summary: s, ids: ids)); save(current)
+                }
+            } catch is CancellationError {} catch let e as APIError { error = e.message } catch { self.error = "\(error)" }
+            generating = false; status = .idle
+        }
+    }
+
+    private var client: LocalModelClient {
+        let governor = self.governor
+        return LocalModelClient(pool: pool, pacer: { GovernorPacer(governor) })
+    }
+
+    func toolContext(_ c: Conversation) -> ToolContext {
+        ToolContext(mode: c.mode, workspace: c.workspace.map { URL(fileURLWithPath: $0) },
+                    folders: config.agent.folders.map { URL(fileURLWithPath: $0) }, config: config, memory: config.chat.memory ? memory : nil)
+    }
+
+    private func run(_ message: StoredMessage) {
+        guard let model = chatModel else { error = L("先にモデルを選んでください。", "Choose a model first."); return }
+        if current.mode == .work, current.workspace == nil { error = L("先に作業フォルダを選んでください。", "Choose a work folder first."); return }
+        current.model = model
+        let start = current, ctx = toolContext(start), cfg = config
+        let useTools = start.tools ?? cfg.agent.tools
+        generating = true; speed = nil; status = .thinking
+        let host = AppHost(self, start.id), client = self.client, mcp = self.mcp
+        job = Task {
+            let mcpTools = useTools ? await mcp.tools(for: cfg.agent.mcp) : []
+            mcpProblems = await mcp.problems
+            let tools = useTools ? Toolbox.tools(for: ctx, extra: AppTools.all, mcp: mcpTools) : []
+            let runner = AgentRunner(client: client, tools: tools, context: ctx, host: host)
+            runner.allowed = allowed[start.id] ?? []
+            do {
+                let done = try await runner.send(message, in: start)
+                if current.id == done.id { current = done }
+                save(done)
+            } catch {
+                if !(error is CancellationError) { self.error = (error as? APIError)?.message ?? "\(error)" }
+                if current.id == start.id {
+                    // 途中で止めた空の返事は残さない
+                    if let last = current.messages.last, last.role == "assistant", last.text.isEmpty, last.toolCalls.isEmpty { current.messages.removeLast() }
+                    save(current)
+                }
+            }
+            allowed[start.id] = runner.allowed
+            generating = false; status = .idle
+            if let a = approval { approval = nil; a.answer.resume(returning: .deny) }
+        }
+    }
+
+    func stop() {
+        job?.cancel()
+        if let a = approval { approval = nil; a.answer.resume(returning: .deny) }
+    }
+
+    func answer(_ d: ApprovalDecision) {
+        guard let a = approval else { return }
+        approval = nil
+        a.answer.resume(returning: d)
+    }
+
+    fileprivate func apply(_ e: AgentEvent, _ id: UUID) {
+        guard current.id == id else { return }
+        current.apply(e)
+        switch e {
+        case .status(let s): status = s
+        case .usage(let p, let l, let s): usage = (p, l); if s > 0 { speed = s }
+        default: break
+        }
+    }
+
+    fileprivate func ask(_ r: ApprovalRequest, _ c: CheckedContinuation<ApprovalDecision, Never>) {
+        if let old = approval { old.answer.resume(returning: .deny) }
+        guard generating else { c.resume(returning: .deny); return }
+        approval = PendingApproval(request: r, answer: c)
+        if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
+    }
+
+    // MARK: 覚えておくこと
+
+    func forget(_ id: UUID) { try? memory.remove(id); memoryItems = memory.items }
+    func forgetAll() { try? memory.removeAll(); memoryItems = memory.items }
+    func reloadMemory() { memoryItems = memory.items }
+
+    // MARK: API
 
     /// - remember: 次に開いたときも同じにする（画面で切り替えたとき）
     func toggleServer(_ on: Bool, remember: Bool = true) async {
         guard !switching else { return }
         switching = true
         defer { switching = false }
-        if remember { apiWanted = on }
+        if remember { config.api.enabled = on }
         server?.stop(); server = nil; serverOn = false
         guard on else { return }
         let governor = self.governor, shared = self.shared
         let context = ServerContext(pool: pool, pacer: { GovernorPacer(governor) }, access: { shared.access },
-                                    protection: { Self.protectionJSON(governor.status) }, version: Self.version)
+                                    protection: { Self.protectionJSON(governor.status) }, version: Self.version,
+                                    pull: { name in try await MainActor.run { try self.pull(name) } },
+                                    download: { shared.download })
         let s = APIServer(port: UInt16(port), context: context)
         do { try await s.start(); server = s; serverOn = true }
         catch { self.error = L("API を始められません。ポート \(port) がほかで使われているかもしれません。", "Could not start the API. Port \(port) may be in use.") }
@@ -283,37 +472,48 @@ final class Shared: @unchecked Sendable {
     func removeKey(_ k: APIKey) { keys.removeAll { $0.id == k.id } }
     func updateKey(_ k: APIKey) { if let i = keys.firstIndex(where: { $0.id == k.id }) { keys[i] = k } }
 
-    private static var keysFile: URL { URL.applicationSupportDirectory.appending(path: "lisorizon-MLX/keys.json") }
     private static func loadKeys() -> [APIKey] {
-        guard let d = try? Data(contentsOf: keysFile) else { return [] }
+        guard let d = try? Data(contentsOf: Paths.keys) else { return [] }
         return (try? JSONDecoder().decode([APIKey].self, from: d)) ?? []
     }
     private func saveKeys() {
-        let f = Self.keysFile
-        try? FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard let d = try? JSONEncoder().encode(keys) else { return }
-        try? d.write(to: f, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: f.path)
+        try? Paths.writePrivate(d, to: Paths.keys)
     }
 
     // MARK: ダウンロード
 
+    static func validRepo(_ id: String) -> Bool {
+        id.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_.\-]*\/[A-Za-z0-9][A-Za-z0-9_.\-]*/) != nil && !id.contains("..")
+    }
+
     func startDownload(_ raw: String) {
+        do { try pull(raw) } catch let e as APIError { error = e.message } catch {}
+    }
+
+    /// Hugging Face から取る（画面と API の両方から）
+    func pull(_ raw: String) throws {
         let id = raw.trimmingCharacters(in: .whitespaces)
-        guard id.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9_.\-]*\/[A-Za-z0-9][A-Za-z0-9_.\-]*/) != nil, !id.contains("..") else {
-            error = L("「作者/モデル名」の形で入れてください。", "Use the form author/model-name."); return
-        }
-        guard downloadJob == nil else { return }
-        download = 0
-        let base = folder
+        guard Self.validRepo(id) else { throw APIError(400, L("「作者/モデル名」の形で入れてください。", "Use the form author/model-name.")) }
+        guard downloadJob == nil else { throw APIError(409, L("ほかのモデルを取っています。", "Another download is in progress.")) }
+        download = 0; downloadName = id
+        shared.set(download: .object(["model": .string(id), "progress": .double(0)]))
+        let base = folder, shared = self.shared
         downloadJob = Task {
             do {
                 _ = try await HubApi(downloadBase: base, cache: nil).snapshot(from: id, matching: ["*.safetensors", "*.json", "*.jinja", "*.txt", "*.model"]) { @Sendable (p: Progress) in
                     let f = p.fractionCompleted
+                    shared.set(download: .object(["model": .string(id), "progress": .double((f * 1000).rounded() / 1000)]))
                     Task { @MainActor in if self.download != nil { self.download = f } }
                 }
-            } catch is CancellationError {} catch { if !Task.isCancelled { self.error = L("ダウンロードできませんでした：", "Download failed: ") + error.localizedDescription } }
-            download = nil; downloadJob = nil
+                shared.set(download: .object(["model": .string(id), "progress": .double(1), "done": .bool(true)]))
+            } catch is CancellationError {
+                shared.set(download: .object(["model": .string(id), "error": .string("cancelled")]))
+            } catch {
+                shared.set(download: .object(["model": .string(id), "error": .string(error.localizedDescription)]))
+                if !Task.isCancelled { self.error = L("ダウンロードできませんでした：", "Download failed: ") + error.localizedDescription }
+            }
+            download = nil; downloadName = nil; downloadJob = nil
             refresh()
         }
     }
@@ -322,17 +522,78 @@ final class Shared: @unchecked Sendable {
     /// 起動の指定：-loadModel <モデル名>（読み込む）・-serve YES（API を始める）・-hidden YES（窓を出さない）
     private func applyLaunchArguments() async {
         let d = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-        if (d["serve"] as? String) == "YES" || apiWanted { await toggleServer(true, remember: false) }
+        if (d["serve"] as? String) == "YES" || config.api.enabled { await toggleServer(true, remember: false) }
         if let name = d["loadModel"] as? String, let m = models.first(where: { $0.name == name }) { await load(m) }
     }
 
     /// GPU の計算が終わってから閉じる
     func shutdown() async {
         closing = true
+        stop()
         server?.stop(); downloadJob?.cancel()
+        await mcp.stopAll()
         while loadingName != nil { try? await Task.sleep(for: .milliseconds(100)) }
         await unloadAll()
         governor.stop()
+    }
+}
+
+/// エージェントの知らせを画面に渡す
+final class AppHost: AgentHost, @unchecked Sendable {
+    weak var state: AppState?
+    let id: UUID
+    @MainActor init(_ state: AppState, _ id: UUID) { self.state = state; self.id = id }
+    func approve(_ r: ApprovalRequest) async -> ApprovalDecision {
+        await withCheckedContinuation { c in
+            Task { @MainActor in
+                guard let s = self.state else { c.resume(returning: .deny); return }
+                s.ask(r, c)
+            }
+        }
+    }
+    func handle(_ e: AgentEvent) async {
+        let id = self.id
+        await MainActor.run { self.state?.apply(e, id) }
+    }
+}
+
+/// フォルダの中のモデルを探す
+enum ModelScanner {
+    static func scan(_ folder: URL) -> [ModelInfo] {
+        let fm = FileManager.default
+        func children(_ u: URL) -> [URL] { (try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? [] }
+        func model(_ u: URL) -> ModelInfo? {
+            guard fm.fileExists(atPath: u.appending(path: "config.json").path) else { return nil }
+            let weights = ((try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: [.fileSizeKey])) ?? []).filter { $0.pathExtension == "safetensors" }
+            guard !weights.isEmpty else { return nil }
+            // 分かれたモデルは、全部そろっているものだけ出す（ダウンロードの途中を出さない）
+            if let d = try? Data(contentsOf: u.appending(path: "model.safetensors.index.json")),
+               let map = (try? JSONSerialization.jsonObject(with: d) as? [String: Any])?["weight_map"] as? [String: String],
+               !Set(map.values).isSubset(of: Set(weights.map(\.lastPathComponent))) { return nil }
+            let bytes = weights.reduce(0) { $0 + ((try? $1.resolvingSymlinksInPath().resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+            return ModelInfo(name: u.lastPathComponent, url: u, gb: Double(bytes) / 1_073_741_824)
+        }
+        var found: [ModelInfo] = [], level = [folder]
+        for _ in 0..<4 {
+            var next: [URL] = []
+            for u in level { if let m = model(u) { found.append(m) } else { next += children(u) } }
+            level = Array(next.prefix(500))
+        }
+        // 同じ名前は最初の 1 つだけ（名前で選ぶため）
+        var seen = Set<String>()
+        return found.sorted { $0.url.path < $1.url.path }.filter { seen.insert($0.name).inserted }.sorted { $0.name < $1.name }
+    }
+}
+
+/// CLI がアプリの API を使うための鍵。この Mac の利用者だけが読めるファイルに置く
+enum CLIToken {
+    static func key() -> APIKey {
+        var secret = (try? String(contentsOf: Paths.cliToken, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if secret.count < 20 {
+            secret = APIKey.make(name: "CLI").secret
+            try? Paths.writePrivate(Data(secret.utf8), to: Paths.cliToken)
+        }
+        return APIKey(id: UUID(uuidString: "00000000-0000-0000-0000-00000000C11A")!, name: "CLI", hash: APIKey.digest(secret), hint: String(secret.suffix(4)), priority: .normal, canManage: true)
     }
 }
 

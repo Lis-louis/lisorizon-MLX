@@ -222,7 +222,7 @@ public enum OpenAIJSON {
     }
     public static func usageChunk(id: String, model: String, created: Int, usage: Usage, tokensPerSecond: Double? = nil) -> Data {
         var u = usage.json
-        if let s = tokensPerSecond, s.isFinite { u["tokens_per_second"] = (s * 10).rounded() / 10 }
+        if let s = tokensPerSecond, s.isFinite { u["tokens_per_second"] = NSDecimalNumber(string: String(format: "%.1f", s)) }
         return event(data(["id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": [[String: Any]](), "usage": u]))
     }
 }

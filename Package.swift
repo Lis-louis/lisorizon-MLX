@@ -15,6 +15,7 @@ let package = Package(
         .target(name: "LisorizonEngine", dependencies: [
             .product(name: "ProtectionCore", package: "Core"),
             .product(name: "ServerCore", package: "Core"),
+            .product(name: "AgentCore", package: "Core"),
             .product(name: "MLXLLM", package: "mlx-swift-lm"),
             .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
             .product(name: "MLXVLM", package: "mlx-swift-lm"),
@@ -25,7 +26,13 @@ let package = Package(
             .product(name: "ProtectionCore", package: "Core"),
             .product(name: "ServerCore", package: "Core"),
             .product(name: "MacSensors", package: "Core"),
+            .product(name: "AgentCore", package: "Core"),
             .product(name: "Hub", package: "swift-transformers"),
+        ]),
+        // 端末のコマンド。AI は動かさず、アプリの API に頼む（保護・メモリの上限・順番待ちがそのまま効く）
+        .executableTarget(name: "lisorizon", dependencies: [
+            .product(name: "AgentCore", package: "Core"),
+            .product(name: "ServerCore", package: "Core"),
         ]),
         .executableTarget(name: "lisorizon-bench", dependencies: [
             "LisorizonEngine",

@@ -75,7 +75,9 @@ public final class Engine: Sendable {
     private let container: ModelContainer
     private let turn: PriorityGate
     private let jobs = Jobs()
-    /// 長すぎる会話はメモリを使い切るので断る（字句数）
+    /// 会話の記憶の大きさを決めるモデルの形（読めなければ nil）
+    public let shape: ModelShape?
+    /// 上限を決めていない頼みの、入力の長さの上限（字句数）
     public static let maxPrompt = 16_384
     public static let maxOutput = 8_192
 
@@ -86,6 +88,7 @@ public final class Engine: Sendable {
         _ = conventionsRegistered
         self.name = name
         self.turn = gate
+        self.shape = ModelShape(directory: directory)
         let wantVision = vision ?? Self.looksVisual(directory)
         var loaded: (ModelContainer, Bool)?
         if wantVision {
@@ -187,7 +190,10 @@ public final class Engine: Sendable {
         guard !jobs.isClosed else { throw CancellationError() }
         let input = try await container.prepare(input: try self.input(request))
         let promptCount = input.text.tokens.size
-        guard promptCount <= Self.maxPrompt else { throw APIError(400, "the conversation is too long (\(promptCount) tokens; limit \(Self.maxPrompt))") }
+        let limit = request.contextLimit ?? Self.maxPrompt
+        guard promptCount <= limit else {
+            throw APIError(400, "the conversation is too long (\(promptCount) tokens; limit \(limit))", code: APIError.contextLengthExceeded)
+        }
         let config = await container.configuration
         let lastChunk = LapTimer()
         // 長い入力も小さく区切り、区切りごとに GPU を待って休む

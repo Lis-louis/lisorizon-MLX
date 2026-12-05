@@ -207,8 +207,8 @@ public final class AgentRunner: @unchecked Sendable {
     public let tools: [any AgentTool]
     public let context: ToolContext
     public let host: any AgentHost
-    /// 道具ごとに「この会話では許す」
-    private var allowed: Set<String> = []
+    /// 道具ごとに「この会話では許す」（同じ会話の次の頼みに引き継げる）
+    public var allowed: Set<String> = []
     /// 字句の数の見積もり（バイト数あたり）。返事の usage で合わせる
     private var tokensPerByte = 1.0 / 3.0
     /// 道具の結果の長さの上限（文字）
@@ -290,7 +290,7 @@ public final class AgentRunner: @unchecked Sendable {
             await host.handle(.status(.waitingApproval))
             let detail = await tool.preview(args, context)
             switch await host.approve(ApprovalRequest(tool: call.name, risk: tool.spec.risk, summary: summary, detail: detail)) {
-            case .deny: return reply("The user declined this action. Do not try it again unless the user asks.", ToolUse(status: .denied, summary: summary))
+            case .deny: return reply("NOT DONE: the user declined this action, so nothing was changed. Tell the user it was not done. Do not try it again unless the user asks.", ToolUse(status: .denied, summary: summary))
             case .allowForConversation: allowed.insert(call.name)
             case .allow: break
             }
@@ -362,14 +362,23 @@ public final class AgentRunner: @unchecked Sendable {
         """
         let useTools = (c.tools ?? config.agent.tools) && !tools.isEmpty
         if useTools {
-            s += "\nYou can use tools. Use one only when it helps; otherwise just answer. Never claim a tool ran when it did not."
+            s += """
+            \nYou can use tools. When the user asks for something a tool can do, do it yourself with the tool instead of asking the user or explaining how. \
+            For simple questions, just answer. Never claim a tool ran when it did not. \
+            You don't need to ask the user for permission: the app asks them before any risky action.
+            """
         }
         if c.mode == .work, let w = context.workspace {
             s += """
             \n\nYou are working in the folder \(w.path). Paths are relative to it. \
-            Read files before changing them, keep changes small and focused, and run commands to check your work when useful. \
-            When done, briefly say what you changed.
+            Carry out the task yourself with the tools: read files with read_file (never ask the user to show them), \
+            change them with edit_file or write_file, and run commands with run_command to check your work. \
+            Keep changes small and focused. When done, briefly say what you changed and what you checked.
             """
+            let items = ((try? FileManager.default.contentsOfDirectory(atPath: w.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+            if !items.isEmpty {
+                s += "\nTop-level files: " + items.prefix(60).joined(separator: ", ") + (items.count > 60 ? ", …" : "")
+            }
             for name in ["AGENTS.md", "agents.md"] {
                 if let t = try? String(contentsOf: w.appending(path: name), encoding: .utf8), !t.isEmpty {
                     s += "\n\nInstructions from \(name) in this folder:\n\(String(t.prefix(8000)))"
@@ -435,6 +444,7 @@ public final class AgentRunner: @unchecked Sendable {
         let ask = """
         Summarize the conversation below so that you can continue it later without the original text. \
         Keep the user's goals, important facts, decisions, file names, results of tools, and anything unfinished. \
+        Copy exact values (names, numbers, dates, codes, passwords the user gave) word for word. \
         Be concise. Write in the language the conversation uses.
         \(c.summary.map { "\nEarlier summary:\n\($0)\n" } ?? "")
         Conversation:

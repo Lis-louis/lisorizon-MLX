@@ -34,8 +34,14 @@ public actor ModelPool {
         public var vision: @Sendable (String) -> Bool?
         /// いま読み込んではいけない理由（Mac の保護）。無ければ nil
         public var blocker: @Sendable () -> String?
-        public init(budgetGB: Double, vision: @escaping @Sendable (String) -> Bool? = { _ in nil }, blocker: @escaping @Sendable () -> String? = { nil }) {
+        /// 会話の長さの上限の決め方
+        public var contextMode: ContextMode
+        public var contextTokens: Int
+        public var growForWork: Bool
+        public init(budgetGB: Double, vision: @escaping @Sendable (String) -> Bool? = { _ in nil }, blocker: @escaping @Sendable () -> String? = { nil },
+                    contextMode: ContextMode = .auto, contextTokens: Int = 16_384, growForWork: Bool = true) {
             self.budgetGB = budgetGB; self.vision = vision; self.blocker = blocker
+            self.contextMode = contextMode; self.contextTokens = contextTokens; self.growForWork = growForWork
         }
     }
 
@@ -70,6 +76,19 @@ public actor ModelPool {
 
     public func fits(_ m: ModelInfo) -> Bool { PoolPlanner.cost(m.gb) <= policy.budgetGB }
 
+    /// このモデルの会話の長さの上限。読み込んでいるモデル（まだならこのモデルも足して）の残りのメモリから決める
+    public func contextLimit(_ name: String, task: TaskKind) -> Int {
+        guard let info = catalog.first(where: { $0.name == name }) ?? slots[name]?.info else { return Engine.maxPrompt }
+        var used = slots.values.reduce(0) { $0 + PoolPlanner.cost($1.info.gb) }
+        if slots[name] == nil { used += PoolPlanner.cost(info.gb) }
+        let shape = slots[name]?.engine?.shape ?? ModelShape(directory: info.url)
+        let memory = ContextPlanner.memoryLimit(shape: shape, usedGB: used, budgetGB: policy.budgetGB)
+        return ContextPlanner.limit(mode: policy.contextMode, manual: policy.contextTokens, growForWork: policy.growForWork, memoryLimit: memory, task: task)
+    }
+
+    /// 最後に使った、読み込み済みのモデル
+    public var recent: String? { slots.values.filter { $0.engine != nil }.max(by: { $0.lastUsed < $1.lastUsed })?.info.name }
+
     /// 生成に使うモデルを借りる。
     /// - name が nil なら、最後に使った読み込み済みのモデル。
     /// - autoLoad なら、読み込まれていないモデルを読み込む（要れば使っていないモデルを降ろす）。
@@ -79,7 +98,7 @@ public actor ModelPool {
             try Task.checkCancellation()
             let want: String
             if let name { want = name }
-            else if let recent = slots.values.filter({ $0.engine != nil }).max(by: { $0.lastUsed < $1.lastUsed }) { want = recent.info.name }
+            else if let recent { want = recent }
             else { throw APIError(503, "no model is loaded") }
             if var slot = slots[want], let engine = slot.engine {
                 let ticket = UUID()

@@ -312,11 +312,17 @@ public enum ConfigFile {
         try Paths.writePrivate(try e.encode(config.normalized), to: url)
     }
 
+    /// 値が無いと JSON に出ない項目（まだ決めていないもの）
+    static let optionalKeys: Set<String> = ["models.folder", "chat.model"]
+
     /// 「chat.temperature」のような名前で値を読む
     public static func get(_ config: AppConfig, _ path: String) throws -> JSON {
         var node = try json(config)
         for key in path.split(separator: ".").map(String.init) where !key.isEmpty {
-            guard let next = node[key] else { throw ConfigError.unknownKey(path) }
+            guard let next = node[key] else {
+                if optionalKeys.contains(path) { return .null }
+                throw ConfigError.unknownKey(path)
+            }
             node = next
         }
         return node
@@ -334,7 +340,7 @@ public enum ConfigFile {
             guard let key = rest.first else { return value }
             guard case .object(var o) = node else { throw ConfigError.unknownKey(path) }
             let here = prefix.isEmpty ? key : prefix + "." + key
-            if o[key] == nil && !open.contains(where: { prefix == $0 || prefix.hasPrefix($0 + ".") }) { throw ConfigError.unknownKey(path) }
+            if o[key] == nil && !open.contains(where: { prefix == $0 || prefix.hasPrefix($0 + ".") }) && !optionalKeys.contains(here) { throw ConfigError.unknownKey(path) }
             o[key] = try put(o[key] ?? .object([:]), rest.dropFirst(), here)
             return .object(o)
         }

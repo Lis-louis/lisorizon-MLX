@@ -1,31 +1,321 @@
+import AgentCore
 import AppKit
+import ProtectionCore
 import ServerCore
 import SwiftUI
 
-/// API の設定：口・名前で読み込む・鍵・動き続ける・ログイン時に始める
-struct APISettingsView: View {
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case general, protection, models, chat, agent, web, api, cli
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .general: L("一般", "General")
+        case .protection: L("保護", "Protection")
+        case .models: L("モデル", "Models")
+        case .chat: L("会話", "Chat")
+        case .agent: L("エージェント", "Agent")
+        case .web: "Web"
+        case .api: "API"
+        case .cli: "CLI"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .general: "gearshape"
+        case .protection: "shield.lefthalf.filled"
+        case .models: "cube.transparent"
+        case .chat: "bubble.left.and.text.bubble.right"
+        case .agent: "wrench.and.screwdriver"
+        case .web: "globe"
+        case .api: "point.3.connected.trianglepath.dotted"
+        case .cli: "terminal"
+        }
+    }
+    /// 「おすすめに戻す」で戻す設定のまとまり
+    var section: String? { self == .cli ? "cli" : self == .api ? "api" : rawValue }
+}
+
+struct SettingsView: View {
     @Bindable var state: AppState
-    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        TabView(selection: $state.settingsTab) {
+            ForEach(SettingsTab.allCases) { tab in
+                page(tab).tabItem { Label(tab.title, systemImage: tab.icon) }.tag(tab)
+            }
+        }
+        .frame(width: 640, height: 600)
+        .tint(Look.accent)
+    }
+
+    private func page(_ tab: SettingsTab) -> some View {
+        VStack(spacing: 0) {
+            Form {
+                switch tab {
+                case .general: GeneralPane(state: state)
+                case .protection: ProtectionPane(state: state)
+                case .models: ModelsPane(state: state)
+                case .chat: ChatPane(state: state)
+                case .agent: AgentPane(state: state)
+                case .web: WebPane(state: state)
+                case .api: APIPane(state: state)
+                case .cli: CLIPane(state: state)
+                }
+            }.formStyle(.grouped)
+            if let s = tab.section {
+                HStack {
+                    Text(L("初めの設定はおすすめの値です。", "The first settings are the recommended values.")).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L("おすすめに戻す", "Restore recommended")) { state.config.reset(s) }
+                }.padding(.horizontal, 20).padding(.vertical, 10)
+            }
+        }
+    }
+}
+
+private func note(_ t: String) -> some View { Text(t).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+
+struct GeneralPane: View {
+    @Bindable var state: AppState
+    var body: some View {
+        Section(L("動かし方", "Running")) {
+            Toggle(L("窓を閉じてもメニューバーで動き続ける", "Keep running in the menu bar after closing the window"), isOn: $state.config.general.keepRunning)
+            Toggle(L("ログインしたら、窓を出さずに API を始める", "At login, start the API without opening a window"), isOn: $state.openAtLogin)
+            note(L("次のログインから効きます。アプリを別の場所に動かしたら、一度このアプリを開いてください。", "Takes effect from the next login. If you move the app, open it once."))
+        }
+        Section(L("設定のファイル", "Settings file")) {
+            LabeledContent(L("場所", "Location")) { Text(Paths.config.path).font(.caption.monospaced()).textSelection(.enabled) }
+            note(L("アプリと CLI（lisorizon）は同じ設定を使います。どちらで変えても、もう一方に効きます。", "The app and the CLI (lisorizon) share these settings. A change in one applies to the other."))
+            Button(L("Finder で見る", "Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([Paths.config]) }
+        }
+        Section(L("言葉", "Language")) {
+            note(L("画面の言葉は、Mac の言語の設定に合わせて日本語か英語になります。", "The app uses Japanese or English, following your Mac's language setting."))
+        }
+    }
+}
+
+struct ProtectionPane: View {
+    @Bindable var state: AppState
+    var body: some View {
+        Section(L("保護の強さ", "Protection level")) {
+            Picker(L("強さ", "Level"), selection: $state.config.protection.level) { ForEach(ProtectionLevel.allCases, id: \.self) { Text($0.title).tag($0) } }
+                .pickerStyle(.radioGroup)
+            let s = state.config.protection.level.settings
+            LabeledContent(L("遅くし始める", "Starts slowing"), value: "\(Int(s.startC))℃")
+            LabeledContent(L("一番遅くする", "Slowest at"), value: "\(Int(s.slowestC))℃")
+            LabeledContent(L("止める", "Pauses at"), value: "\(Int(s.haltC))℃")
+            LabeledContent(L("スワップで止める", "Pauses at swap"), value: String(format: "%.0f GB", s.swapHaltGB))
+            LabeledContent(L("電池で止める", "Pauses on battery below"), value: "\(s.batteryFloorPercent)%")
+            note(L("最低限の保護は切れません。長い会話やエージェントの作業でも、熱やスワップが増えれば速さを落とし、止めます。", "Basic protection can't be turned off. Even during long chats and agent work, the AI slows down or pauses when heat or swap rises."))
+        }
+    }
+}
+
+struct ModelsPane: View {
+    @Bindable var state: AppState
+    var body: some View {
+        Section(L("モデル", "Models")) {
+            Picker(L("モデルに使うメモリ", "Memory for models"), selection: $state.config.models.memoryPercent) {
+                ForEach(Array(stride(from: AppConfig.Models.memoryRange.lowerBound, through: AppConfig.Models.memoryRange.upperBound, by: 5)), id: \.self) { p in
+                    Text(String(format: L("%d%%（%.0f GB）", "%d%% (%.0f GB)"), p, state.memoryGB * Double(p) / 100)).tag(p)
+                }
+            }
+            note(L("読み込むモデルと会話の記憶の合計の目安です。大きくするとスワップが増えやすくなります。", "A guide for the total of loaded models and conversation memory. Higher values make swap more likely."))
+            LabeledContent(L("モデルのフォルダ", "Model folder")) {
+                HStack {
+                    Text(state.folder.path).font(.caption).lineLimit(1).truncationMode(.head)
+                    Button(L("選ぶ…", "Choose…")) { if let u = chooseFolder(L("モデルのフォルダを選んでください", "Choose the model folder")) { state.config.models.folder = u.path } }
+                }
+            }
+        }
+    }
+}
+
+struct ChatPane: View {
+    @Bindable var state: AppState
+    var body: some View {
+        Section(L("会話の長さの上限", "Conversation length limit")) {
+            Picker(L("決め方", "Mode"), selection: $state.config.chat.contextMode) {
+                Text(L("自動：メモリとモデルから決める（おすすめ）", "Automatic: from memory and the model (recommended)")).tag(ContextMode.auto)
+                Text(L("自分で決める", "Set it myself")).tag(ContextMode.manual)
+            }.pickerStyle(.radioGroup)
+            if state.config.chat.contextMode == .manual {
+                Picker(L("上限（字句）", "Limit (tokens)"), selection: $state.config.chat.contextTokens) {
+                    ForEach([4096, 8192, 16384, 24576, 32768, 49152, 65536, 98304, 131072], id: \.self) { Text("\($0 / 1024)k").tag($0) }
+                }
+                Toggle(L("作業モードやほかのアプリからの頼みでは、メモリの上限まで大きくする", "Grow to the memory limit for work mode and API requests"), isOn: $state.config.chat.growForWork)
+            }
+            if let l = state.limits, let m = state.chatModel {
+                LabeledContent(L("いまの上限（\(m)）", "Current limit (\(m))"), value: L("ふつう \(l.chat / 1024)k ・作業 \(l.work / 1024)k", "chat \(l.chat / 1024)k · work \(l.work / 1024)k"))
+            }
+            note(L("自動では、ふつうの会話は 32k まで、作業はメモリの許すかぎり大きくします。メモリの上限を超える値は使いません。",
+                   "Automatic uses up to 32k for chats and as much as memory allows for work. Values over the memory limit are never used."))
+            Toggle(L("上限に近づいたら、それまでの会話を要約して縮める", "Summarize earlier messages near the limit"), isOn: $state.config.chat.autoCompact)
+        }
+        Section(L("返事", "Replies")) {
+            Picker(L("返事の長さの上限", "Reply length limit"), selection: $state.config.chat.maxOutputTokens) {
+                ForEach([1024, 2048, 4096, 8192], id: \.self) { Text("\($0)").tag($0) }
+            }
+            LabeledContent(L("ゆらぎ（temperature）", "Temperature")) {
+                HStack { Slider(value: $state.config.chat.temperature, in: 0...1.5, step: 0.1); Text(String(format: "%.1f", state.config.chat.temperature)).monospacedDigit().frame(width: 30) }
+            }
+        }
+        Section(L("自分への指示", "Custom instructions")) {
+            TextEditor(text: $state.config.chat.instructions).font(.body).frame(minHeight: 80)
+            note(L("いつも AI に渡します。例：「日本語で短く答えて」「私は小学校の先生です」", "Always given to the AI. For example: \"Answer briefly\" or \"I'm a teacher.\""))
+        }
+        Section(L("覚えておくこと", "Memory")) {
+            Toggle(L("覚えておくことを使う", "Use memory"), isOn: $state.config.chat.memory)
+            note(L("AI が覚えたいときは、毎回あなたにたずねます。覚えたことは次の会話から使います。", "The AI asks you every time before saving something. Saved items are used in later chats."))
+            ForEach(state.memoryItems) { m in
+                HStack { Text(m.text); Spacer(); Button { state.forget(m.id) } label: { Image(systemName: "trash") }.buttonStyle(.plain).accessibilityLabel(L("消す", "Delete")) }
+            }
+            if state.memoryItems.isEmpty { note(L("まだ何も覚えていません。", "Nothing saved yet.")) }
+            else { Button(L("すべて忘れる", "Forget everything"), role: .destructive) { state.forgetAll() } }
+        }.onAppear { state.reloadMemory() }
+        Section(L("会話の保存", "History")) {
+            Toggle(L("会話を保存する", "Save conversations"), isOn: $state.config.chat.saveHistory)
+            Button(L("保存した会話を Finder で見る", "Show saved chats in Finder")) { NSWorkspace.shared.open(Paths.conversations) }
+        }
+    }
+}
+
+struct AgentPane: View {
+    @Bindable var state: AppState
+    @State private var mcpName = ""
+    @State private var mcpCommand = ""
+    @State private var mcpArgs = ""
+    var body: some View {
+        Section(L("道具", "Tools")) {
+            Toggle(L("会話で道具を使う", "Use tools in chats"), isOn: $state.config.agent.tools)
+            Picker(L("許す範囲", "Approval"), selection: $state.config.agent.approval) {
+                ForEach(ApprovalMode.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            note(L("読むだけの道具はたずねずに使います。「覚える」はいつもたずねます。", "Read-only tools run without asking. Remembering always asks."))
+            DisclosureGroup(L("道具ごとのオン・オフ", "Turn tools on or off")) {
+                ForEach(Toolbox.entries) { e in
+                    Toggle(L(e.ja, e.en), isOn: Binding(get: { state.config.agent.enabled[e.name] ?? true }, set: { state.config.agent.enabled[e.name] = $0 ? nil : false }))
+                }
+            }
+        }
+        Section(L("ふだんの会話で使ってよいフォルダ", "Folders for everyday chats")) {
+            ForEach(state.config.agent.folders, id: \.self) { f in
+                HStack { Label((f as NSString).abbreviatingWithTildeInPath, systemImage: "folder"); Spacer()
+                    Button { state.config.agent.folders.removeAll { $0 == f } } label: { Image(systemName: "minus.circle") }.buttonStyle(.plain).accessibilityLabel(L("外す", "Remove")) }
+            }
+            Button(L("フォルダを足す…", "Add folder…")) {
+                if let u = chooseFolder(L("AI が読んだり整理したりしてよいフォルダ", "A folder the AI may read and organize")), !state.config.agent.folders.contains(u.path) { state.config.agent.folders.append(u.path) }
+            }
+            note(L("AI はここに足したフォルダの中だけを読み、整理できます。作業モードでは、会話ごとに選んだ作業フォルダを使います。", "The AI can read and organize only inside these folders. Work mode uses the folder chosen for each session."))
+        }
+        Section(L("作業モードのコマンド", "Commands in work mode")) {
+            Toggle(L("コマンドにネットを使わせる", "Let commands use the network"), isOn: $state.config.agent.commandNetwork)
+            Stepper(L("時間の上限：\(state.config.agent.commandTimeout) 秒", "Time limit: \(state.config.agent.commandTimeout) s"), value: $state.config.agent.commandTimeout, in: 10...1800, step: 10)
+            Stepper(L("1 回の頼みで道具を使える回数：\(state.config.agent.maxSteps)", "Tool steps per request: \(state.config.agent.maxSteps)"), value: $state.config.agent.maxSteps, in: 1...100)
+            note(L("コマンドは囲い（macOS の sandbox）の中で動き、書き込めるのは作業フォルダと一時フォルダだけです。", "Commands run in a macOS sandbox and can write only to the work folder and temporary folders."))
+        }
+        Section(L("MCP（外の道具）", "MCP (external tools)")) {
+            ForEach(state.config.agent.mcp.indices, id: \.self) { i in
+                let s = state.config.agent.mcp[i]
+                HStack {
+                    Toggle(isOn: Binding(get: { state.config.agent.mcp[i].enabled }, set: { state.config.agent.mcp[i].enabled = $0 })) {
+                        VStack(alignment: .leading) {
+                            Text(s.name)
+                            Text(([s.command] + s.args).joined(separator: " ")).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                            if let p = state.mcpProblems[s.name] { Text(p).font(.caption).foregroundStyle(Look.pink).lineLimit(2) }
+                        }
+                    }
+                    Button { state.config.agent.mcp.remove(at: i) } label: { Image(systemName: "trash") }.buttonStyle(.plain).accessibilityLabel(L("消す", "Delete"))
+                }
+            }
+            HStack {
+                TextField(L("名前", "Name"), text: $mcpName).frame(width: 90)
+                TextField(L("コマンド（例：npx）", "Command (e.g. npx)"), text: $mcpCommand).frame(width: 130)
+                TextField(L("引数（空白で区切る）", "Arguments (space-separated)"), text: $mcpArgs)
+                Button(L("足す", "Add")) {
+                    let name = mcpName.trimmingCharacters(in: .whitespaces)
+                    guard !name.isEmpty, !mcpCommand.isEmpty, !state.config.agent.mcp.contains(where: { $0.name == name }) else { return }
+                    state.config.agent.mcp.append(MCPServer(name: name, command: mcpCommand, args: mcpArgs.split(separator: " ").map(String.init)))
+                    mcpName = ""; mcpCommand = ""; mcpArgs = ""
+                }
+            }
+            note(L("MCP のプログラムは、あなたの Mac で囲いなしに動きます。信頼できるものだけを足してください。読むだけと示された道具以外は、使う前にたずねます。",
+                   "MCP programs run on your Mac without a sandbox. Add only ones you trust. Tools not marked read-only ask before use."))
+        }
+    }
+}
+
+struct WebPane: View {
+    @Bindable var state: AppState
+    var body: some View {
+        Section(L("Web で調べる", "Web search")) {
+            Toggle(L("AI に Web で調べさせる", "Let the AI search the web"), isOn: $state.config.web.enabled)
+            note(L("オンにすると、調べる言葉と開くページの住所が Mac の外（検索のサービスや Web のサイト）に送られます。AI のモデル自体はこの Mac で動いたままです。",
+                   "When on, search words and page addresses are sent outside your Mac (to the search service and websites). The AI model itself still runs on this Mac."))
+            Picker(L("検索に使うところ", "Search service"), selection: $state.config.web.provider) {
+                Text("DuckDuckGo").tag(SearchProvider.duckduckgo)
+                Text("Brave Search API").tag(SearchProvider.brave)
+                Text("SearXNG").tag(SearchProvider.searxng)
+            }.disabled(!state.config.web.enabled)
+            if state.config.web.provider == .brave { SecureField(L("Brave Search の API キー", "Brave Search API key"), text: $state.config.web.braveKey) }
+            if state.config.web.provider == .searxng { TextField(L("SearXNG の住所（例：http://192.168.1.10:8080）", "SearXNG address (e.g. http://192.168.1.10:8080)"), text: $state.config.web.searxngURL) }
+            note(L("AI はこの Mac の中や家のネットワークの機械のページは開けません（API を外から動かされないため）。", "The AI can't open pages on this Mac or your local network, so it can't be used to reach the API."))
+        }
+    }
+}
+
+struct APIPane: View {
+    @Bindable var state: AppState
     @State private var portText = ""
     @State private var keyName = ""
     @State private var keyPriority = Priority.normal
     @State private var keyManage = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(L("API の設定", "API settings")).font(.system(size: 17, weight: .semibold, design: .rounded)).padding([.horizontal, .top], 20).padding(.bottom, 10)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    connection
-                    keys
-                    background
-                }.padding(.horizontal, 20).padding(.bottom, 12)
+        Section(L("つなぎ方", "Connection")) {
+            Toggle(L("ほかのアプリから使う", "Allow other apps"), isOn: Binding(get: { state.serverOn }, set: { on in Task { await state.toggleServer(on) } }))
+            if state.serverOn { LabeledContent(L("住所", "Address")) { Text(verbatim: "http://127.0.0.1:\(state.port)/v1").font(.caption.monospaced()).textSelection(.enabled) } }
+            HStack {
+                Text(L("ポート", "Port"))
+                TextField("8081", text: $portText).textFieldStyle(.roundedBorder).frame(width: 90).disabled(state.serverOn)
+                    .onSubmit(applyPort).onChange(of: portText) { applyPort() }
+                if state.serverOn { note(L("変えるときは API を止めてください。", "Turn the API off to change it.")) }
             }
-            HStack { Spacer(); Button(L("閉じる", "Done")) { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(PillButton(strong: true)) }.padding(20)
+            note(L("この Mac の中（127.0.0.1）だけで受けます。ほかの機械からは使えません。", "Only this Mac (127.0.0.1) can connect. Other devices can't."))
+            Toggle(L("頼みに書かれた名前でモデルを読み込む", "Load models by the name in the request"), isOn: $state.config.api.autoLoad)
+            note(L("オンなら、アプリが \"model\" に書いたモデルを読み込みます。メモリが足りなければ、使っていないモデルを降ろし、使い中なら空くのを待ちます。",
+                   "When on, the model named in \"model\" is loaded. If memory is short, idle models are unloaded; models in use are waited for."))
         }
-        .frame(width: 560, height: 640)
-        .background(Look.canvas).foregroundStyle(Look.text).tint(Look.accent)
-        .onAppear { portText = String(state.port) }
+        .onAppear { portText = String(state.config.api.port) }
+        Section(L("アプリごとの鍵", "API keys")) {
+            Toggle(L("鍵のないアプリは使えないようにする", "Require an API key"), isOn: $state.config.api.requireKey).disabled(state.keys.isEmpty && !state.config.api.requireKey)
+            note(L("鍵は「Authorization: Bearer <鍵>」で送ります。オフでも、鍵を送ったアプリにはその優先度が使われます。CLI は自分の鍵を使うので、オンでも使えます。",
+                   "Apps send the key as \"Authorization: Bearer <key>\". Even when off, an app that sends a key gets that key's priority. The CLI uses its own key, so it works either way."))
+            if state.keys.isEmpty { note(L("鍵はまだありません。", "No keys yet.")) }
+            ForEach(state.keys) { k in
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(k.name).lineLimit(1)
+                        Text(verbatim: "lsk-…\(k.hint)").font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Picker(L("優先度", "Priority"), selection: Binding(get: { k.priority }, set: { var c = k; c.priority = $0; state.updateKey(c) })) {
+                        ForEach(Priority.allCases) { Text($0.title).tag($0) }
+                    }.labelsHidden().fixedSize()
+                    Toggle(L("管理", "Manage"), isOn: Binding(get: { k.canManage }, set: { var c = k; c.canManage = $0; state.updateKey(c) })).toggleStyle(.checkbox)
+                        .help(L("モデルの読み込み・降ろす・ダウンロードを頼める", "Can load, unload and download models"))
+                    Button { state.removeKey(k) } label: { Image(systemName: "trash") }.buttonStyle(.plain).accessibilityLabel(L("鍵を消す", "Delete key"))
+                }
+            }
+            HStack(spacing: 8) {
+                TextField(L("アプリの名前", "App name"), text: $keyName).textFieldStyle(.roundedBorder)
+                Picker(L("優先度", "Priority"), selection: $keyPriority) { ForEach(Priority.allCases) { Text($0.title).tag($0) } }.labelsHidden().fixedSize()
+                Toggle(L("管理", "Manage"), isOn: $keyManage).toggleStyle(.checkbox)
+                Button(L("鍵を作る", "Create key")) { state.addKey(name: keyName, priority: keyPriority, canManage: keyManage); keyName = "" }
+                    .disabled(keyName.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            note(L("優先度の高い頼みが先に動きます（同じなら先に来た順）。鍵のないアプリは「ふつう」、この画面の会話は「高い」です。",
+                   "Higher-priority requests run first; equal ones run in arrival order. Apps without a key are Normal; chats in this app are High."))
+        }
         .alert(L("新しい鍵", "New API key"), isPresented: Binding(get: { state.newKey != nil }, set: { if !$0 { state.newKey = nil } })) {
             Button(L("コピーして閉じる", "Copy and close")) {
                 NSPasteboard.general.clearContents(); NSPasteboard.general.setString(state.newKey?.secret ?? "", forType: .string); state.newKey = nil
@@ -36,75 +326,86 @@ struct APISettingsView: View {
         }
     }
 
-    private func section(_ title: String, _ icon: String) -> some View {
-        Label(title, systemImage: icon).font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(Look.accentText)
-    }
-    private func note(_ t: String) -> some View { Text(t).font(.caption).foregroundStyle(Look.soft).fixedSize(horizontal: false, vertical: true) }
-
-    private var connection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            section(L("つなぎ方", "Connection"), "point.3.connected.trianglepath.dotted")
-            HStack {
-                Text(L("ポート", "Port"))
-                TextField("8081", text: $portText).textFieldStyle(.roundedBorder).frame(width: 90).disabled(state.serverOn)
-                    .onSubmit(applyPort).onChange(of: portText) { applyPort() }
-                if state.serverOn { note(L("変えるときは API を止めてください。", "Turn the API off to change it.")) }
-            }
-            note(L("この Mac の中（127.0.0.1）だけで受けます。ほかの機械からは使えません。", "Only this Mac (127.0.0.1) can connect. Other devices can't."))
-            Toggle(L("頼みに書かれた名前でモデルを読み込む", "Load models by the name in the request"), isOn: $state.autoLoad)
-            note(L("オンなら、アプリが \"model\" に書いたモデルを読み込みます。メモリが足りなければ、使っていないモデルを降ろし、使い中なら空くのを待ちます。",
-                   "When on, the model named in \"model\" is loaded. If memory is short, idle models are unloaded; models in use are waited for."))
-        }.glowCard()
-    }
-
     private func applyPort() {
-        if let p = Int(portText), (1024...65535).contains(p) { state.port = p }
+        if let p = Int(portText), (1024...65535).contains(p) { state.config.api.port = p }
     }
+}
 
-    private var keys: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            section(L("アプリごとの鍵", "API keys"), "key")
-            Toggle(L("鍵のないアプリは使えないようにする", "Require an API key"), isOn: $state.requireKey).disabled(state.keys.isEmpty && !state.requireKey)
-            note(L("鍵は「Authorization: Bearer <鍵>」で送ります。オフでも、鍵を送ったアプリにはその優先度が使われます。",
-                   "Apps send the key as \"Authorization: Bearer <key>\". Even when off, an app that sends a key gets that key's priority."))
-            if state.keys.isEmpty { note(L("鍵はまだありません。", "No keys yet.")) }
-            ForEach(state.keys) { k in
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(k.name).lineLimit(1)
-                        Text(verbatim: "lsk-…\(k.hint)").font(.caption.monospaced()).foregroundStyle(Look.soft)
+struct CLIPane: View {
+    @Bindable var state: AppState
+    @State private var installed = CLIInstaller.installedPath
+    @State private var message: String?
+    var body: some View {
+        Section(L("コマンドを入れる", "Install the command")) {
+            if let p = installed { LabeledContent(L("入っている場所", "Installed at"), value: p) }
+            else { note(L("まだ入っていません。", "Not installed yet.")) }
+            HStack {
+                Button(installed == nil ? L("lisorizon コマンドを入れる", "Install the lisorizon command") : L("入れ直す", "Reinstall")) {
+                    message = CLIInstaller.install(); installed = CLIInstaller.installedPath
+                }.disabled(CLIInstaller.bundled == nil)
+                if installed != nil { Button(L("外す", "Uninstall")) { message = CLIInstaller.uninstall(); installed = CLIInstaller.installedPath } }
+            }
+            if let message { note(message) }
+            if CLIInstaller.bundled == nil { note(L("このアプリには CLI が入っていません（開発中のビルド）。", "This build doesn't include the CLI.")) }
+            note(L("/usr/local/bin にリンクを置きます。Mac のパスワードを聞かれることがあります。", "Places a link in /usr/local/bin. Your Mac may ask for your password."))
+        }
+        Section(L("使い方", "Usage")) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(CLIInstaller.examples, id: \.0) { cmd, what in
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(cmd).font(.caption.monospaced()).textSelection(.enabled).frame(width: 260, alignment: .leading)
+                        Text(what).font(.caption).foregroundStyle(.secondary)
                     }
-                    Spacer()
-                    Picker(L("優先度", "Priority"), selection: Binding(get: { k.priority }, set: { var c = k; c.priority = $0; state.updateKey(c) })) {
-                        ForEach(Priority.allCases) { Text($0.title).tag($0) }
-                    }.labelsHidden().fixedSize()
-                    Toggle(L("管理", "Manage"), isOn: Binding(get: { k.canManage }, set: { var c = k; c.canManage = $0; state.updateKey(c) })).toggleStyle(.checkbox)
-                        .help(L("モデルの読み込み・降ろすを頼める", "Can load and unload models"))
-                    Button { state.removeKey(k) } label: { Image(systemName: "trash") }.buttonStyle(.plain).accessibilityLabel(L("鍵を消す", "Delete key"))
                 }
             }
-            Divider()
-            HStack(spacing: 8) {
-                TextField(L("アプリの名前", "App name"), text: $keyName).textFieldStyle(.roundedBorder)
-                Picker(L("優先度", "Priority"), selection: $keyPriority) { ForEach(Priority.allCases) { Text($0.title).tag($0) } }.labelsHidden().fixedSize()
-                Toggle(L("管理", "Manage"), isOn: $keyManage).toggleStyle(.checkbox)
-                Button(L("鍵を作る", "Create key")) { state.addKey(name: keyName, priority: keyPriority, canManage: keyManage); keyName = "" }
-                    .buttonStyle(PillButton(strong: true)).disabled(keyName.trimmingCharacters(in: .whitespaces).isEmpty)
-            }
-            note(L("優先度の高い頼みが先に動きます（同じなら先に来た順）。鍵のないアプリは「ふつう」です。",
-                   "Higher-priority requests run first; equal ones run in arrival order. Apps without a key are Normal."))
-        }.glowCard()
+        }
+        Section(L("CLI の設定", "CLI settings")) {
+            Toggle(L("アプリが動いていなければ、窓を出さずに起こす", "Start the app without a window if it isn't running"), isOn: $state.config.cli.launchApp)
+            Toggle(L("考えた過程を端末に出す", "Show thinking in the terminal"), isOn: $state.config.cli.showThinking)
+            note(L("CLI はアプリの API を通して AI を使うので、保護・メモリの上限・順番待ちがそのまま効きます。", "The CLI uses the AI through the app's API, so protection, memory limits and queueing all still apply."))
+        }
     }
+}
 
-    private var background: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            section(L("動かし方", "Running"), "menubar.rectangle")
-            Toggle(L("窓を閉じてもメニューバーで動き続ける", "Keep running in the menu bar after closing the window"), isOn: $state.keepRunning)
-            Toggle(L("ログインしたら、窓を出さずに API を始める", "At login, start the API without opening a window"), isOn: $state.openAtLogin)
-            note(L("次のログインから効きます。アプリを別の場所に動かしたら、一度このアプリを開いてください。",
-                   "Takes effect from the next login. If you move the app, open it once."))
-        }.glowCard()
+enum CLIInstaller {
+    static let target = "/usr/local/bin/lisorizon"
+    static var bundled: String? {
+        let p = Bundle.main.bundleURL.appending(path: "Contents/MacOS/lisorizon").path
+        return FileManager.default.isExecutableFile(atPath: p) ? p : nil
     }
+    static var installedPath: String? {
+        guard let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: target) else { return nil }
+        return dest == bundled ? target : nil
+    }
+    static func install() -> String {
+        guard let src = bundled else { return L("CLI が見つかりません。", "The CLI was not found.") }
+        let fm = FileManager.default
+        if fm.isWritableFile(atPath: "/usr/local/bin") {
+            try? fm.removeItem(atPath: target)
+            do { try fm.createSymbolicLink(atPath: target, withDestinationPath: src); return L("入れました。端末で lisorizon と打ってください。", "Installed. Type lisorizon in Terminal.") }
+            catch { return "\(error.localizedDescription)" }
+        }
+        let script = "do shell script \"mkdir -p /usr/local/bin && ln -sf '\(src.replacingOccurrences(of: "'", with: ""))' \(target)\" with administrator privileges"
+        var err: NSDictionary?
+        NSAppleScript(source: script)?.executeAndReturnError(&err)
+        return err == nil ? L("入れました。端末で lisorizon と打ってください。", "Installed. Type lisorizon in Terminal.") : L("入れられませんでした。", "Could not install.")
+    }
+    static func uninstall() -> String {
+        if (try? FileManager.default.removeItem(atPath: target)) != nil { return L("外しました。", "Removed.") }
+        var err: NSDictionary?
+        NSAppleScript(source: "do shell script \"rm -f \(target)\" with administrator privileges")?.executeAndReturnError(&err)
+        return err == nil ? L("外しました。", "Removed.") : L("外せませんでした。", "Could not remove.")
+    }
+    static let examples: [(String, String)] = [
+        ("lisorizon", L("端末で会話する", "Chat in the terminal")),
+        ("lisorizon \"質問\"", L("1 回だけ聞く", "Ask once")),
+        ("lisorizon agent", L("いまのフォルダで作業する（Codex のように）", "Work in the current folder (like Codex)")),
+        ("lisorizon exec --work \"…\"", L("作業を 1 回だけ頼む", "Run one task")),
+        ("lisorizon models", L("モデルの一覧", "List models")),
+        ("lisorizon status", L("保護とモデルの様子", "Protection and model status")),
+        ("lisorizon config set chat.temperature 0.5", L("設定を変える", "Change a setting")),
+        ("lisorizon help", L("すべての使い方", "All commands")),
+    ]
 }
 
 extension Priority {
