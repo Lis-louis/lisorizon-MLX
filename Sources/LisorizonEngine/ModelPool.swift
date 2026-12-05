@@ -1,0 +1,153 @@
+import Foundation
+import ServerCore
+
+/// この Mac にあるモデル 1 つ
+public struct ModelInfo: Sendable, Hashable, Identifiable {
+    public var name: String
+    public var url: URL
+    public var gb: Double
+    public var id: String { url.path }
+    public init(name: String, url: URL, gb: Double) { self.name = name; self.url = url; self.gb = gb }
+}
+
+/// 読み込んでいるモデルの様子（画面と API に見せる）
+public struct LoadedModel: Sendable, Equatable {
+    public var name: String
+    public var gb: Double
+    public var vision: Bool
+    public var busy: Bool
+    public var loading: Bool
+}
+
+/// 使っている間は降ろされない、モデルの借り物
+public struct Lease: Sendable {
+    public let engine: Engine
+    fileprivate let ticket: UUID
+}
+
+/// 複数のモデルを持ち、名前で選んで読み込む・入れ替える。生成はすべてのモデルで 1 つずつ（gate）。
+public actor ModelPool {
+    public struct Policy: Sendable {
+        /// モデルに使ってよいメモリの合計（GB）
+        public var budgetGB: Double
+        /// 画像を読める形で読み込むか（nil ならモデルの設定から決める）
+        public var vision: @Sendable (String) -> Bool?
+        /// いま読み込んではいけない理由（Mac の保護）。無ければ nil
+        public var blocker: @Sendable () -> String?
+        public init(budgetGB: Double, vision: @escaping @Sendable (String) -> Bool? = { _ in nil }, blocker: @escaping @Sendable () -> String? = { nil }) {
+            self.budgetGB = budgetGB; self.vision = vision; self.blocker = blocker
+        }
+    }
+
+    private struct Slot {
+        var info: ModelInfo
+        var engine: Engine?
+        var leases: Set<UUID> = []
+        var lastUsed: Double
+        var busy: Bool { !leases.isEmpty || engine?.busy == true || engine == nil }
+    }
+
+    public let gate = PriorityGate()
+    private var slots: [String: Slot] = [:]
+    private var catalog: [ModelInfo] = []
+    private var policy: Policy
+    private let loads = PriorityGate()
+    private var clock = 0.0
+    /// 使えるモデルを待つ上限（秒）
+    public static let maxWait: Double = 600
+
+    public init(policy: Policy) { self.policy = policy }
+
+    public func setCatalog(_ models: [ModelInfo]) { catalog = models }
+    public func setPolicy(_ p: Policy) { policy = p }
+    public var models: [ModelInfo] { catalog }
+
+    public var loaded: [LoadedModel] {
+        slots.values.sorted { $0.info.name < $1.info.name }.map {
+            LoadedModel(name: $0.info.name, gb: $0.info.gb, vision: $0.engine?.vision ?? false, busy: !$0.leases.isEmpty || $0.engine?.busy == true, loading: $0.engine == nil)
+        }
+    }
+
+    public func fits(_ m: ModelInfo) -> Bool { PoolPlanner.cost(m.gb) <= policy.budgetGB }
+
+    /// 生成に使うモデルを借りる。
+    /// - name が nil なら、最後に使った読み込み済みのモデル。
+    /// - autoLoad なら、読み込まれていないモデルを読み込む（要れば使っていないモデルを降ろす）。
+    public func lease(_ name: String?, autoLoad: Bool) async throws -> Lease {
+        let started = ProcessInfo.processInfo.systemUptime
+        while true {
+            try Task.checkCancellation()
+            let want: String
+            if let name { want = name }
+            else if let recent = slots.values.filter({ $0.engine != nil }).max(by: { $0.lastUsed < $1.lastUsed }) { want = recent.info.name }
+            else { throw APIError(503, "no model is loaded") }
+            if var slot = slots[want], let engine = slot.engine {
+                let ticket = UUID()
+                slot.leases.insert(ticket); clock += 1; slot.lastUsed = clock
+                slots[want] = slot
+                return Lease(engine: engine, ticket: ticket)
+            }
+            if slots[want] == nil {
+                guard autoLoad else { throw APIError(404, "model '\(want)' is not loaded") }
+                try await load(want)
+            } else {
+                // ほかの頼みが読み込んでいる
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            if ProcessInfo.processInfo.systemUptime - started > Self.maxWait { throw APIError(503, "timed out waiting for the model") }
+        }
+    }
+
+    public func release(_ lease: Lease) {
+        for (name, var slot) in slots where slot.leases.contains(lease.ticket) {
+            slot.leases.remove(lease.ticket); clock += 1; slot.lastUsed = clock
+            slots[name] = slot
+        }
+    }
+
+    /// 読み込む（もう読み込んであれば何もしない）。メモリが足りなければ、使っていないモデルを降ろし、使い中なら空くのを待つ
+    public func load(_ name: String) async throws {
+        guard let info = catalog.first(where: { $0.name == name }) else { throw APIError(404, "model '\(name)' was not found") }
+        // 読み込みは 1 つずつ（同時に読むとメモリが一度に増える）
+        try await loads.enter()
+        defer { Task { await self.loads.leave() } }
+        let started = ProcessInfo.processInfo.systemUptime
+        while true {
+            try Task.checkCancellation()
+            if slots[name] != nil { return }
+            let entries = slots.values.map { PoolEntry(name: $0.info.name, gb: $0.info.gb, busy: $0.busy, lastUsed: $0.lastUsed) }
+            switch PoolPlanner.plan(want: name, wantGB: info.gb, loaded: entries, budgetGB: policy.budgetGB) {
+            case .ready: return
+            case .tooLarge: throw APIError(400, "the model '\(name)' is too large for the memory limit")
+            case .wait:
+                if ProcessInfo.processInfo.systemUptime - started > Self.maxWait { throw APIError(503, "timed out waiting for memory") }
+                try await Task.sleep(for: .milliseconds(500))
+            case .load(let evict):
+                for e in evict { await unload(e) }
+                if let why = policy.blocker() { throw APIError(503, why) }
+                clock += 1
+                slots[name] = Slot(info: info, engine: nil, lastUsed: clock)
+                do {
+                    let engine = try await Engine(name: name, directory: info.url, vision: policy.vision(name), gate: gate)
+                    // 読み込んでいる間に危なくなったら使わない
+                    if let why = policy.blocker() { await engine.close(); slots[name] = nil; Engine.releaseMemory(); throw APIError(503, why) }
+                    slots[name]?.engine = engine
+                } catch let e as APIError { slots[name] = nil; throw e }
+                catch { slots[name] = nil; throw APIError(500, "could not load the model: \(error.localizedDescription)") }
+                return
+            }
+        }
+    }
+
+    /// 降ろす。生成中なら取り消して、終わるのを待つ
+    public func unload(_ name: String) async {
+        guard let engine = slots[name]?.engine else { return }
+        slots[name] = nil
+        await engine.close()
+        Engine.releaseMemory()
+    }
+
+    public func unloadAll() async {
+        for name in slots.keys { await unload(name) }
+    }
+}

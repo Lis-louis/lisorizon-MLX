@@ -59,7 +59,7 @@ final class Counter: @unchecked Sendable {
                 case .text(let t), .reasoning(let t):
                     counter.lock.withLock { counter.tokens += 1 }
                     if sample.count < 80 { sample += t }
-                case .finished: break
+                case .finished, .toolCalls: break
                 }
                 if ProcessInfo.processInfo.systemUptime - start >= seconds { break outer }
             }
