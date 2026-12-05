@@ -46,7 +46,11 @@ import ProtectionCore
                     Splash(logo: logo) { withAnimation(.easeOut(duration: 0.45)) { splash = false } }.transition(.opacity).zIndex(1)
                 }
             }
-            .onAppear { delegate.state = state; NSApp.setActivationPolicy(.regular) }
+            .onAppear {
+                delegate.state = state; NSApp.setActivationPolicy(.regular)
+                // メニューバーで動き続けているときも、窓を開くたびに起動画面を出す（起動し直さないため、ここで出す）
+                if Splash.logo != nil { splash = true }
+            }
             .frame(minWidth: 920, minHeight: 620)
             .sheet(isPresented: $licenses) { LicensesView() }
         }
