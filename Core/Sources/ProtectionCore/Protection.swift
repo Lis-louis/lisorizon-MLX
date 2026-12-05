@@ -11,11 +11,17 @@ public struct Reading: Sendable, Equatable {
     public var swapGB: Double?
     public var onBattery: Bool
     public var batteryPercent: Int?
+    /// いま空いているメモリ（GB）。アクティビティモニタの「使用済みメモリ」を除いた分
+    public var availableGB: Double?
+    /// 起動してからスワップへ書き出した合計（GB）。増え方で「いまスワップしている」を見る
+    public var swappedOutGB: Double?
 
     public init(chipC: Double? = nil, thermal: ThermalLevel = .nominal, memory: MemoryLevel = .normal,
-                swapGB: Double? = nil, onBattery: Bool = false, batteryPercent: Int? = nil) {
+                swapGB: Double? = nil, onBattery: Bool = false, batteryPercent: Int? = nil,
+                availableGB: Double? = nil, swappedOutGB: Double? = nil) {
         self.chipC = chipC; self.thermal = thermal; self.memory = memory
         self.swapGB = swapGB; self.onBattery = onBattery; self.batteryPercent = batteryPercent
+        self.availableGB = availableGB; self.swappedOutGB = swappedOutGB
     }
 }
 

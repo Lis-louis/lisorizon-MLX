@@ -53,10 +53,13 @@ public struct AppConfig: Codable, Sendable, Equatable {
         public var folder: String?
         /// モデルに使ってよいメモリの割合（%）
         public var memoryPercent = 70
+        /// 使わないまま、この分数がたったらモデルをメモリから降ろす
+        public var unloadAfterMinutes = 10
         /// モデルごとの読み込み方（auto・text・vision）
         public var vision: [String: String] = [:]
         public init() {}
         public static let memoryRange = 50...85
+        public static let unloadRange = 1...240
     }
     public struct Chat: Codable, Sendable, Equatable {
         public var contextMode = ContextMode.auto
@@ -137,6 +140,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public var normalized: AppConfig {
         var c = self
         c.models.memoryPercent = min(max(models.memoryPercent, Models.memoryRange.lowerBound), Models.memoryRange.upperBound)
+        c.models.unloadAfterMinutes = min(max(models.unloadAfterMinutes, Models.unloadRange.lowerBound), Models.unloadRange.upperBound)
         c.chat.contextTokens = min(max(chat.contextTokens, ContextPlanner.floor), ContextPlanner.ceiling)
         c.chat.maxOutputTokens = min(max(chat.maxOutputTokens, Chat.outputRange.lowerBound), Chat.outputRange.upperBound)
         c.chat.temperature = chat.temperature.isFinite ? min(max(chat.temperature, 0), 2) : 0.7
@@ -210,6 +214,7 @@ extension AppConfig.Models {
         let c = try decoder.container(keyedBy: CodingKeys.self), d = Self()
         folder = try c.decodeIfPresent(String.self, forKey: .folder)
         memoryPercent = try c.decodeIfPresent(Int.self, forKey: .memoryPercent) ?? d.memoryPercent
+        unloadAfterMinutes = try c.decodeIfPresent(Int.self, forKey: .unloadAfterMinutes) ?? d.unloadAfterMinutes
         vision = try c.decodeIfPresent([String: String].self, forKey: .vision) ?? [:]
     }
 }

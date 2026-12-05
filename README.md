@@ -19,6 +19,7 @@
 
 - **Protection first**: slows the AI as the chip heats up, and pauses it if the chip gets too hot.
 - **More than heat**: also pauses for high swap use, critically low memory, or low battery.
+- **Doesn't hold on to memory**: unused models are unloaded after 10 minutes, and right away when macOS reports memory pressure or the Mac starts writing to swap.
 - **Always on**: choose from three protection levels. Basic protection can't be turned off.
 - **Chat**: talk to an AI that runs on your Mac. Chats are saved, searchable, and can be resumed.
 - **Agent**: the AI uses tools to help with everyday tasks: calculations, organizing files, Calendar and Reminders, and web search. It always asks before changing things.
@@ -149,7 +150,10 @@ lisorizon help                         # all commands
 - The app checks your Mac about once a second.
 - After a pause, it waits for things to recover, then restarts slowly.
 - It also pauses when macOS reports serious heat or critically low memory.
+- Unused models are unloaded after the time set in Settings (10 minutes at first). They load again when you send the next message.
+- Models are unloaded right away when macOS reports memory pressure, when the Mac starts writing to swap, or when swap grows by 1 GB after loading.
 - If swap or memory stays in trouble for 30 seconds, all models are unloaded.
+- Even within the memory limit, a model isn't loaded when other apps leave too little free memory (less than the model plus 2 GB).
 - When memory is low, new models are not loaded.
 
 ### Measured example

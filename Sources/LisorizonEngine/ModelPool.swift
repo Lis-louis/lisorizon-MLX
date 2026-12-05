@@ -17,6 +17,8 @@ public struct LoadedModel: Sendable, Equatable {
     public var vision: Bool
     public var busy: Bool
     public var loading: Bool
+    /// 最後に使ってからの秒数
+    public var idleSeconds: Double
 }
 
 /// 使っている間は降ろされない、モデルの借り物
@@ -34,13 +36,19 @@ public actor ModelPool {
         public var vision: @Sendable (String) -> Bool?
         /// いま読み込んではいけない理由（Mac の保護）。無ければ nil
         public var blocker: @Sendable () -> String?
+        /// いま空いているメモリ（GB）。読めなければ nil
+        public var available: @Sendable () -> Double?
+        /// 空きが足りないときの知らせ（要る GB・空いている GB）
+        public var lowMemory: @Sendable (Double, Double) -> String
         /// 会話の長さの上限の決め方
         public var contextMode: ContextMode
         public var contextTokens: Int
         public var growForWork: Bool
         public init(budgetGB: Double, vision: @escaping @Sendable (String) -> Bool? = { _ in nil }, blocker: @escaping @Sendable () -> String? = { nil },
+                    available: @escaping @Sendable () -> Double? = { nil },
+                    lowMemory: @escaping @Sendable (Double, Double) -> String = { String(format: "not enough free memory: the model needs about %.0f GB, but %.0f GB is free", $0, $1) },
                     contextMode: ContextMode = .auto, contextTokens: Int = 16_384, growForWork: Bool = true) {
-            self.budgetGB = budgetGB; self.vision = vision; self.blocker = blocker
+            self.budgetGB = budgetGB; self.vision = vision; self.blocker = blocker; self.available = available; self.lowMemory = lowMemory
             self.contextMode = contextMode; self.contextTokens = contextTokens; self.growForWork = growForWork
         }
     }
@@ -50,6 +58,8 @@ public actor ModelPool {
         var engine: Engine?
         var leases: Set<UUID> = []
         var lastUsed: Double
+        /// 最後に使った時刻（起動してからの秒）
+        var usedAt = ProcessInfo.processInfo.systemUptime
         var busy: Bool { !leases.isEmpty || engine?.busy == true || engine == nil }
     }
 
@@ -70,7 +80,8 @@ public actor ModelPool {
 
     public var loaded: [LoadedModel] {
         slots.values.sorted { $0.info.name < $1.info.name }.map {
-            LoadedModel(name: $0.info.name, gb: $0.info.gb, vision: $0.engine?.vision ?? false, busy: !$0.leases.isEmpty || $0.engine?.busy == true, loading: $0.engine == nil)
+            LoadedModel(name: $0.info.name, gb: $0.info.gb, vision: $0.engine?.vision ?? false, busy: !$0.leases.isEmpty || $0.engine?.busy == true,
+                        loading: $0.engine == nil, idleSeconds: ProcessInfo.processInfo.systemUptime - $0.usedAt)
         }
     }
 
@@ -82,7 +93,10 @@ public actor ModelPool {
         var used = slots.values.reduce(0) { $0 + PoolPlanner.cost($1.info.gb) }
         if slots[name] == nil { used += PoolPlanner.cost(info.gb) }
         let shape = slots[name]?.engine?.shape ?? ModelShape(directory: info.url)
-        let memory = ContextPlanner.memoryLimit(shape: shape, usedGB: used, budgetGB: policy.budgetGB)
+        // 上限の割合と、いまの本当の空き（読み込み済みのモデルの分は空きに入っていない）の小さい方
+        var budget = policy.budgetGB
+        if slots[name]?.engine != nil, let free = policy.available() { budget = min(budget, used + max(0, free - PoolPlanner.reserveGB)) }
+        let memory = ContextPlanner.memoryLimit(shape: shape, usedGB: used, budgetGB: budget)
         return ContextPlanner.limit(mode: policy.contextMode, manual: policy.contextTokens, growForWork: policy.growForWork, memoryLimit: memory, task: task)
     }
 
@@ -102,7 +116,7 @@ public actor ModelPool {
             else { throw APIError(503, "no model is loaded") }
             if var slot = slots[want], let engine = slot.engine {
                 let ticket = UUID()
-                slot.leases.insert(ticket); clock += 1; slot.lastUsed = clock
+                slot.leases.insert(ticket); clock += 1; slot.lastUsed = clock; slot.usedAt = ProcessInfo.processInfo.systemUptime
                 slots[want] = slot
                 return Lease(engine: engine, ticket: ticket)
             }
@@ -119,7 +133,7 @@ public actor ModelPool {
 
     public func release(_ lease: Lease) {
         for (name, var slot) in slots where slot.leases.contains(lease.ticket) {
-            slot.leases.remove(lease.ticket); clock += 1; slot.lastUsed = clock
+            slot.leases.remove(lease.ticket); clock += 1; slot.lastUsed = clock; slot.usedAt = ProcessInfo.processInfo.systemUptime
             slots[name] = slot
         }
     }
@@ -142,8 +156,14 @@ public actor ModelPool {
                 if ProcessInfo.processInfo.systemUptime - started > Self.maxWait { throw APIError(503, "timed out waiting for memory") }
                 try await Task.sleep(for: .milliseconds(500))
             case .load(let evict):
+                // 降ろした分は、すぐには空きの数に出ないことがあるので足しておく
+                let freed = evict.compactMap { slots[$0]?.info.gb }.reduce(0) { $0 + PoolPlanner.cost($1) }
                 for e in evict { await unload(e) }
                 if let why = policy.blocker() { throw APIError(503, why) }
+                // 割合の上限に収まっても、ほかのアプリが使っていて本当の空きが足りなければ読み込まない（スワップを防ぐ）
+                if let now = policy.available(), PoolPlanner.cost(info.gb) + PoolPlanner.reserveGB > now + freed {
+                    throw APIError(503, policy.lowMemory(PoolPlanner.cost(info.gb) + PoolPlanner.reserveGB, now + freed))
+                }
                 clock += 1
                 slots[name] = Slot(info: info, engine: nil, lastUsed: clock)
                 do {

@@ -98,6 +98,8 @@ struct PendingApproval: Identifiable {
     private var job: Task<Void, Never>?
     private var downloadJob: Task<Void, Never>?
     private var swapHaltSince: Date?
+    /// 使っていないモデルや、スワップしそうなときにモデルを降ろす
+    private var memoryGuard = MemoryGuard(idleSeconds: 600)
     private var closing = false
     private var switching = false
     private var watcher: DispatchSourceFileSystemObject?
@@ -118,6 +120,7 @@ struct PendingApproval: Identifiable {
         cliKey = CLIToken.key()
         keys = Self.loadKeys()
         chatModel = nil
+        memoryGuard.idleSeconds = Double(cfg.models.unloadAfterMinutes * 60)
         try? ConfigFile.save(config)
         share()
         applyPolicy()
@@ -161,6 +164,7 @@ struct PendingApproval: Identifiable {
         try? ConfigFile.save(config)
         if old.protection.level != config.protection.level { governor.settings = config.protection.level.settings }
         if old.models.folder != config.models.folder { refresh() }
+        memoryGuard.idleSeconds = Double(config.models.unloadAfterMinutes * 60)
         if old.models != config.models || old.chat.contextMode != config.chat.contextMode || old.chat.contextTokens != config.chat.contextTokens
             || old.chat.growForWork != config.chat.growForWork { applyPolicy() }
         share()
@@ -200,6 +204,9 @@ struct PendingApproval: Identifiable {
             let why = governor.decision.reasons
             if why.contains(.swap) || why.contains(.memory) { return L("メモリが足りないため、読み込めません。", "Memory is low, so the model was not loaded.") }
             return nil
+        }, available: { MacSensorReader.memory()?.availableGB }, lowMemory: { need, free in
+            String(format: L("空いているメモリが足りないため、読み込みませんでした（要るのは約 %.0f GB、空きは %.0f GB）。ほかのアプリを閉じてから試してください。",
+                             "Not enough free memory, so the model was not loaded (needs about %.0f GB, %.0f GB free). Close other apps and try again."), need, free)
         }, contextMode: config.chat.contextMode, contextTokens: config.chat.contextTokens, growForWork: config.chat.growForWork)
         let pool = self.pool
         Task { await pool.setPolicy(policy) }
@@ -210,9 +217,11 @@ struct PendingApproval: Identifiable {
         loaded = await pool.loaded
         waiting = await pool.gate.waitingCount
         let ready = loaded.filter { !$0.loading }.map(\.name)
-        if let c = chatModel, !ready.contains(c), loadingName != c, !generating { chatModel = nil }
+        // しばらく使わずに降ろしたモデルは、選んだままにする（次に送ると読み込み直す）。フォルダから消えたときだけ外す
+        if let c = chatModel, !models.contains(where: { $0.name == c }), !generating { chatModel = nil }
         if chatModel == nil { chatModel = ready.contains(config.chat.model ?? "") ? config.chat.model : ready.first }
         if let m = chatModel { limits = (await pool.contextLimit(m, task: .chat), await pool.contextLimit(m, task: .work)) } else { limits = nil }
+        await guardMemory()
         // スワップ・メモリの停止は、休むだけでは減らない。30 秒続いたらモデルを降ろす
         if decision.reasons.contains(.swap) || decision.reasons.contains(.memory), !loaded.isEmpty {
             let since = swapHaltSince ?? Date(); swapHaltSince = since
@@ -223,6 +232,28 @@ struct PendingApproval: Identifiable {
                           "Models were unloaded to protect your Mac. Close other heavy apps or restart your Mac.")
             }
         } else { swapHaltSince = nil }
+    }
+
+    /// 使っていないモデルを降ろす。Mac がメモリの圧迫を知らせたときや、スワップへ書き出し始めたときは、すぐ降ろす
+    private func guardMemory() async {
+        let models = loaded.map { MemoryGuard.Model(name: $0.name, busy: $0.busy || $0.loading, idleSeconds: $0.idleSeconds) }
+        guard let action = memoryGuard.check(reading, models: models, now: ProcessInfo.processInfo.systemUptime) else { return }
+        let reason: MemoryGuard.Reason
+        switch action {
+        case .unload(let names, let r):
+            reason = r
+            for n in names { if chatModel == n, generating { continue }; await pool.unload(n) }
+            loaded = await pool.loaded
+        case .unloadAll(let r):
+            reason = r
+            await unloadAll()
+        }
+        switch reason {
+        case .idle: break   // しばらく使っていないだけなので、知らせない（次に送ると読み込み直す）
+        case .pressure, .swapping, .swapGrew:
+            error = L("Mac のメモリが足りなくなりそうだったので、スワップを防ぐためにモデルをメモリから降ろしました。ほかのアプリを閉じてから、もう一度読み込んでください。",
+                      "Your Mac was running low on memory, so the model was unloaded to prevent swapping. Close other apps, then load it again.")
+        }
     }
 
     // MARK: モデル

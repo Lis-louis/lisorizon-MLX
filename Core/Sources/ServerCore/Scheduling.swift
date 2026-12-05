@@ -79,6 +79,8 @@ public enum PoolPlan: Sendable, Equatable {
 public enum PoolPlanner {
     /// モデルの重みに加えて、計算の作業に要るメモリの見込み
     public static let overhead = 1.15
+    /// 読み込んだあとも、ほかのアプリのために空けておくメモリ（GB）
+    public static let reserveGB = 2.0
 
     public static func cost(_ gb: Double) -> Double { gb * overhead }
 

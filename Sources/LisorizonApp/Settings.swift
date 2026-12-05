@@ -119,7 +119,14 @@ struct ModelsPane: View {
                     Text(String(format: L("%d%%（%.0f GB）", "%d%% (%.0f GB)"), p, state.memoryGB * Double(p) / 100)).tag(p)
                 }
             }
-            note(L("読み込むモデルと会話の記憶の合計の目安です。大きくするとスワップが増えやすくなります。", "A guide for the total of loaded models and conversation memory. Higher values make swap more likely."))
+            note(L("読み込むモデルと会話の記憶の合計の上限です。この中でも、ほかのアプリが使っていて空きが足りないときは読み込みません。", "The upper limit for loaded models and conversation memory. Even within it, a model isn't loaded when other apps leave too little free memory."))
+            Picker(L("使っていないモデルを降ろす", "Unload unused models after"), selection: $state.config.models.unloadAfterMinutes) {
+                ForEach([5, 10, 15, 30, 60, 120], id: \.self) { m in Text(L("\(m) 分後", "\(m) min")).tag(m) }
+                if ![5, 10, 15, 30, 60, 120].contains(state.config.models.unloadAfterMinutes) {
+                    Text(L("\(state.config.models.unloadAfterMinutes) 分後", "\(state.config.models.unloadAfterMinutes) min")).tag(state.config.models.unloadAfterMinutes)
+                }
+            }
+            note(L("Mac のメモリが足りなくなりそうなときや、スワップへ書き出し始めたときは、時間を待たずにすぐ降ろします。次に送ると読み込み直します。", "When your Mac runs low on memory or starts writing to swap, models are unloaded right away. They load again when you send the next message."))
             LabeledContent(L("モデルのフォルダ", "Model folder")) {
                 HStack {
                     Text(state.folder.path).font(.caption).lineLimit(1).truncationMode(.head)
