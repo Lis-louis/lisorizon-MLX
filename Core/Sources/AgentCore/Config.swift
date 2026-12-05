@@ -1,0 +1,365 @@
+import Foundation
+import ProtectionCore
+import ServerCore
+
+/// 保護の強さ
+public enum ProtectionLevel: String, Codable, Sendable, CaseIterable {
+    case gentle, balanced, loosest
+    public var settings: ProtectionSettings { switch self { case .gentle: .gentle; case .balanced: .balanced; case .loosest: .loosest } }
+}
+
+/// 道具を使う前に、どこまで許すか
+public enum ApprovalMode: String, Codable, Sendable, CaseIterable {
+    /// 読む以外は毎回たずねる（おすすめ）
+    case ask
+    /// ファイルの書き換えは自動、コマンドはたずねる
+    case autoEdit = "auto-edit"
+    /// 囲いの中ならすべて自動
+    case fullAuto = "full-auto"
+}
+
+/// Web で調べるときに使うところ
+public enum SearchProvider: String, Codable, Sendable, CaseIterable {
+    case duckduckgo, brave, searxng
+}
+
+/// 設定。アプリと CLI が同じファイル（config.json）を読む。
+/// 書かれていない項目はおすすめの値になる（古いファイルや手で書いたファイルも読める）。
+public struct AppConfig: Codable, Sendable, Equatable {
+    public var general = General()
+    public var protection = Protection()
+    public var models = Models()
+    public var chat = Chat()
+    public var agent = Agent()
+    public var web = Web()
+    public var api = API()
+    public var cli = CLI()
+    /// 名前で切り替える設定のまとまり（CLI の --profile）
+    public var profiles: [String: Profile] = [:]
+
+    public init() {}
+
+    public struct General: Codable, Sendable, Equatable {
+        /// 窓を閉じてもメニューバーで動き続ける
+        public var keepRunning = false
+        public init() {}
+    }
+    public struct Protection: Codable, Sendable, Equatable {
+        public var level = ProtectionLevel.balanced
+        public init() {}
+    }
+    public struct Models: Codable, Sendable, Equatable {
+        /// モデルを置くフォルダ（nil ならアプリの標準の場所）
+        public var folder: String?
+        /// モデルに使ってよいメモリの割合（%）
+        public var memoryPercent = 70
+        /// モデルごとの読み込み方（auto・text・vision）
+        public var vision: [String: String] = [:]
+        public init() {}
+        public static let memoryRange = 50...85
+    }
+    public struct Chat: Codable, Sendable, Equatable {
+        public var contextMode = ContextMode.auto
+        /// 手動のときの上限（字句数）
+        public var contextTokens = 16_384
+        /// 手動のときも、作業ではメモリの上限まで大きくする
+        public var growForWork = true
+        /// 返事の長さの上限（字句数）
+        public var maxOutputTokens = 4_096
+        public var temperature = 0.7
+        /// 自分への指示（いつも AI に渡す）
+        public var instructions = ""
+        /// 覚えておくことを使う
+        public var memory = true
+        /// 上限に近づいたら、それまでの会話を要約して縮める
+        public var autoCompact = true
+        /// 会話を保存する
+        public var saveHistory = true
+        /// 前に使ったモデル（画面と CLI で、指定が無いときに使う）
+        public var model: String?
+        public init() {}
+        public static let outputRange = 256...8_192
+    }
+    public struct Agent: Codable, Sendable, Equatable {
+        /// 会話で道具を使う
+        public var tools = true
+        public var approval = ApprovalMode.ask
+        /// 道具ごとのオン・オフ（書かれていない道具はおすすめの値）
+        public var enabled: [String: Bool] = [:]
+        /// ふだんの会話で、ファイルを読んだり整理したりしてよいフォルダ
+        public var folders: [String] = []
+        /// 作業モードのコマンドに、ネットを使わせる
+        public var commandNetwork = false
+        /// コマンドの時間の上限（秒）
+        public var commandTimeout = 120
+        /// 1 回の頼みで道具を使ってよい回数
+        public var maxSteps = 20
+        /// MCP（外の道具）
+        public var mcp: [MCPServer] = []
+        public init() {}
+    }
+    public struct Web: Codable, Sendable, Equatable {
+        /// Web で調べる（Mac の外のネットにつながる。初めは切ってある）
+        public var enabled = false
+        public var provider = SearchProvider.duckduckgo
+        public var braveKey = ""
+        public var searxngURL = ""
+        public init() {}
+    }
+    public struct API: Codable, Sendable, Equatable {
+        public var port = 8081
+        /// 次に開いたときも API を始める
+        public var enabled = false
+        /// 頼みに書かれた名前でモデルを読み込む
+        public var autoLoad = true
+        public var requireKey = false
+        public init() {}
+    }
+    public struct CLI: Codable, Sendable, Equatable {
+        /// 動いていなければ、アプリを窓なしで起こす
+        public var launchApp = true
+        /// 端末で考えた過程を見せる
+        public var showThinking = false
+        public init() {}
+    }
+    public struct Profile: Codable, Sendable, Equatable {
+        public var model: String?
+        public var temperature: Double?
+        public var approval: ApprovalMode?
+        public var instructions: String?
+        public var tools: Bool?
+        public init(model: String? = nil, temperature: Double? = nil, approval: ApprovalMode? = nil, instructions: String? = nil, tools: Bool? = nil) {
+            self.model = model; self.temperature = temperature; self.approval = approval; self.instructions = instructions; self.tools = tools
+        }
+    }
+
+    /// 安全な範囲に直した値
+    public var normalized: AppConfig {
+        var c = self
+        c.models.memoryPercent = min(max(models.memoryPercent, Models.memoryRange.lowerBound), Models.memoryRange.upperBound)
+        c.chat.contextTokens = min(max(chat.contextTokens, ContextPlanner.floor), ContextPlanner.ceiling)
+        c.chat.maxOutputTokens = min(max(chat.maxOutputTokens, Chat.outputRange.lowerBound), Chat.outputRange.upperBound)
+        c.chat.temperature = chat.temperature.isFinite ? min(max(chat.temperature, 0), 2) : 0.7
+        c.agent.commandTimeout = min(max(agent.commandTimeout, 5), 3600)
+        c.agent.maxSteps = min(max(agent.maxSteps, 1), 100)
+        if !(1024...65535).contains(api.port) { c.api.port = 8081 }
+        return c
+    }
+
+    /// 項目ごとのおすすめに戻す
+    public mutating func reset(_ section: String) {
+        let d = AppConfig()
+        switch section {
+        case "general": general = d.general
+        case "protection": protection = d.protection
+        case "models": let folder = models.folder; models = d.models; models.folder = folder
+        case "chat": let model = chat.model; chat = d.chat; chat.model = model
+        case "agent": let mcp = agent.mcp, folders = agent.folders; agent = d.agent; agent.mcp = mcp; agent.folders = folders
+        case "web": let key = web.braveKey, url = web.searxngURL; web = d.web; web.braveKey = key; web.searxngURL = url
+        case "api": api = d.api
+        case "cli": cli = d.cli
+        default: break
+        }
+    }
+    public static let sections = ["general", "protection", "models", "chat", "agent", "web", "api", "cli"]
+}
+
+/// MCP の道具をくれるプログラム（標準入出力でつなぐ）
+public struct MCPServer: Codable, Sendable, Equatable, Identifiable {
+    public var name: String
+    public var command: String
+    public var args: [String] = []
+    public var env: [String: String] = [:]
+    public var enabled = true
+    public var id: String { name }
+    public init(name: String, command: String, args: [String] = [], env: [String: String] = [:], enabled: Bool = true) {
+        self.name = name; self.command = command; self.args = args; self.env = env; self.enabled = enabled
+    }
+}
+
+// 書かれていない項目をおすすめの値で埋める（Swift の自動の読み方は、項目が欠けると失敗する）
+extension AppConfig {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = AppConfig()
+        general = try c.decodeIfPresent(General.self, forKey: .general) ?? d.general
+        protection = try c.decodeIfPresent(Protection.self, forKey: .protection) ?? d.protection
+        models = try c.decodeIfPresent(Models.self, forKey: .models) ?? d.models
+        chat = try c.decodeIfPresent(Chat.self, forKey: .chat) ?? d.chat
+        agent = try c.decodeIfPresent(Agent.self, forKey: .agent) ?? d.agent
+        web = try c.decodeIfPresent(Web.self, forKey: .web) ?? d.web
+        api = try c.decodeIfPresent(API.self, forKey: .api) ?? d.api
+        cli = try c.decodeIfPresent(CLI.self, forKey: .cli) ?? d.cli
+        profiles = try c.decodeIfPresent([String: Profile].self, forKey: .profiles) ?? [:]
+    }
+}
+extension AppConfig.General {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        keepRunning = try c.decodeIfPresent(Bool.self, forKey: .keepRunning) ?? false
+    }
+}
+extension AppConfig.Protection {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        level = (try? c.decodeIfPresent(ProtectionLevel.self, forKey: .level)) ?? .balanced
+    }
+}
+extension AppConfig.Models {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self), d = Self()
+        folder = try c.decodeIfPresent(String.self, forKey: .folder)
+        memoryPercent = try c.decodeIfPresent(Int.self, forKey: .memoryPercent) ?? d.memoryPercent
+        vision = try c.decodeIfPresent([String: String].self, forKey: .vision) ?? [:]
+    }
+}
+extension AppConfig.Chat {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self), d = Self()
+        contextMode = (try? c.decodeIfPresent(ContextMode.self, forKey: .contextMode)) ?? d.contextMode
+        contextTokens = try c.decodeIfPresent(Int.self, forKey: .contextTokens) ?? d.contextTokens
+        growForWork = try c.decodeIfPresent(Bool.self, forKey: .growForWork) ?? d.growForWork
+        maxOutputTokens = try c.decodeIfPresent(Int.self, forKey: .maxOutputTokens) ?? d.maxOutputTokens
+        temperature = try c.decodeIfPresent(Double.self, forKey: .temperature) ?? d.temperature
+        instructions = try c.decodeIfPresent(String.self, forKey: .instructions) ?? d.instructions
+        memory = try c.decodeIfPresent(Bool.self, forKey: .memory) ?? d.memory
+        autoCompact = try c.decodeIfPresent(Bool.self, forKey: .autoCompact) ?? d.autoCompact
+        saveHistory = try c.decodeIfPresent(Bool.self, forKey: .saveHistory) ?? d.saveHistory
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+    }
+}
+extension AppConfig.Agent {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self), d = Self()
+        tools = try c.decodeIfPresent(Bool.self, forKey: .tools) ?? d.tools
+        approval = (try? c.decodeIfPresent(ApprovalMode.self, forKey: .approval)) ?? d.approval
+        enabled = try c.decodeIfPresent([String: Bool].self, forKey: .enabled) ?? [:]
+        folders = try c.decodeIfPresent([String].self, forKey: .folders) ?? []
+        commandNetwork = try c.decodeIfPresent(Bool.self, forKey: .commandNetwork) ?? d.commandNetwork
+        commandTimeout = try c.decodeIfPresent(Int.self, forKey: .commandTimeout) ?? d.commandTimeout
+        maxSteps = try c.decodeIfPresent(Int.self, forKey: .maxSteps) ?? d.maxSteps
+        mcp = try c.decodeIfPresent([MCPServer].self, forKey: .mcp) ?? []
+    }
+}
+extension AppConfig.Web {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self), d = Self()
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? d.enabled
+        provider = (try? c.decodeIfPresent(SearchProvider.self, forKey: .provider)) ?? d.provider
+        braveKey = try c.decodeIfPresent(String.self, forKey: .braveKey) ?? ""
+        searxngURL = try c.decodeIfPresent(String.self, forKey: .searxngURL) ?? ""
+    }
+}
+extension AppConfig.API {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self), d = Self()
+        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? d.port
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? d.enabled
+        autoLoad = try c.decodeIfPresent(Bool.self, forKey: .autoLoad) ?? d.autoLoad
+        requireKey = try c.decodeIfPresent(Bool.self, forKey: .requireKey) ?? d.requireKey
+    }
+}
+extension AppConfig.CLI {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self), d = Self()
+        launchApp = try c.decodeIfPresent(Bool.self, forKey: .launchApp) ?? d.launchApp
+        showThinking = try c.decodeIfPresent(Bool.self, forKey: .showThinking) ?? d.showThinking
+    }
+}
+extension MCPServer {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        command = try c.decode(String.self, forKey: .command)
+        args = try c.decodeIfPresent([String].self, forKey: .args) ?? []
+        env = try c.decodeIfPresent([String: String].self, forKey: .env) ?? [:]
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+    }
+}
+
+/// アプリと CLI が使う場所
+public enum Paths {
+    /// ~/Library/Application Support/lisorizon-MLX（試験などで LISORIZON_HOME に替えられる）
+    public static var home: URL {
+        if let h = ProcessInfo.processInfo.environment["LISORIZON_HOME"], !h.isEmpty { return URL(fileURLWithPath: h, isDirectory: true) }
+        return URL.applicationSupportDirectory.appending(path: "lisorizon-MLX", directoryHint: .isDirectory)
+    }
+    public static var config: URL { home.appending(path: "config.json") }
+    public static var keys: URL { home.appending(path: "keys.json") }
+    /// CLI がアプリの API を使うための鍵（この Mac の利用者だけが読める）
+    public static var cliToken: URL { home.appending(path: "cli-token") }
+    public static var conversations: URL { home.appending(path: "conversations", directoryHint: .isDirectory) }
+    public static var memory: URL { home.appending(path: "memory.json") }
+    public static var defaultModels: URL { home.appending(path: "models", directoryHint: .isDirectory) }
+
+    /// この利用者だけが読み書きできるファイルとして書く
+    public static func writePrivate(_ data: Data, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+}
+
+/// 設定ファイルを読み書きする
+public enum ConfigFile {
+    public static func load(_ url: URL = Paths.config) -> AppConfig? {
+        guard let d = try? Data(contentsOf: url) else { return nil }
+        return (try? JSONDecoder().decode(AppConfig.self, from: d))?.normalized
+    }
+    public static func save(_ config: AppConfig, to url: URL = Paths.config) throws {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try Paths.writePrivate(try e.encode(config.normalized), to: url)
+    }
+
+    /// 「chat.temperature」のような名前で値を読む
+    public static func get(_ config: AppConfig, _ path: String) throws -> JSON {
+        var node = try json(config)
+        for key in path.split(separator: ".").map(String.init) where !key.isEmpty {
+            guard let next = node[key] else { throw ConfigError.unknownKey(path) }
+            node = next
+        }
+        return node
+    }
+
+    /// 「chat.temperature」のような名前で値を変える。値は JSON として読み、読めなければ文字として扱う
+    public static func set(_ config: AppConfig, _ path: String, _ raw: String) throws -> AppConfig {
+        let keys = path.split(separator: ".").map(String.init)
+        guard !keys.isEmpty, keys.allSatisfy({ !$0.isEmpty }) else { throw ConfigError.unknownKey(path) }
+        let value = JSON(text: raw) ?? .string(raw)
+        let root = try json(config)
+        // 項目のまとまりの中身は自由（profiles・vision・enabled）。それ以外は、もとからある名前だけ
+        let open = ["profiles", "models.vision", "agent.enabled"]
+        func put(_ node: JSON, _ rest: ArraySlice<String>, _ prefix: String) throws -> JSON {
+            guard let key = rest.first else { return value }
+            guard case .object(var o) = node else { throw ConfigError.unknownKey(path) }
+            let here = prefix.isEmpty ? key : prefix + "." + key
+            if o[key] == nil && !open.contains(where: { prefix == $0 || prefix.hasPrefix($0 + ".") }) { throw ConfigError.unknownKey(path) }
+            o[key] = try put(o[key] ?? .object([:]), rest.dropFirst(), here)
+            return .object(o)
+        }
+        let changed = try put(root, keys[...], "")
+        let result: AppConfig
+        do { result = try JSONDecoder().decode(AppConfig.self, from: Data(changed.text.utf8)).normalized }
+        catch { throw ConfigError.badValue(path, raw) }
+        // 選べる値の外（approval に "whatever" など）は、読めても標準に戻るので断る
+        if case .string(let wanted) = value, (try? get(result, path)) != .string(wanted) { throw ConfigError.badValue(path, raw) }
+        return result
+    }
+
+    static func json(_ config: AppConfig) throws -> JSON {
+        guard let j = JSON(text: String(decoding: try JSONEncoder().encode(config), as: UTF8.self)) else { throw ConfigError.unknownKey("") }
+        return j
+    }
+}
+
+public enum ConfigError: Error, Equatable, CustomStringConvertible {
+    case unknownKey(String)
+    case badValue(String, String)
+    public var description: String {
+        switch self {
+        case .unknownKey(let k): "unknown setting: \(k)"
+        case .badValue(let k, let v): "invalid value for \(k): \(v)"
+        }
+    }
+}
