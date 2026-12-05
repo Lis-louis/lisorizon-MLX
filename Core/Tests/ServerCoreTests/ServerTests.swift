@@ -47,6 +47,13 @@ import Testing
         for s in ["[]", "{}", #"{"messages":[]}"#,
                   #"{"messages":[{"role":"user","content":"a"}],"tools":[{}]}"#,
                   #"{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"/etc/passwd"}}]}]}"#,
+                  #"{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"file:///etc/passwd"}}]}]}"#,
+                  #"{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]}"#,
+                  #"{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:text/plain;base64,aGk="}}]}]}"#,
+                  #"{"messages":[{"role":"system","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,aGk="}}]}]}"#,
+                  #"{"messages":[{"role":"user","content":null}]}"#,
+                  #"{"messages":[{"role":"user","content":"a"}],"tool_choice":"required","tools":[{"type":"function","function":{"name":"f"}}]}"#,
+                  #"{"messages":[{"role":"user","content":"a"}],"reasoning_effort":"max"}"#,
                   #"{"messages":[{"role":"user","content":"a"}],"max_tokens":-1}"#,
                   #"{"messages":[{"role":"user","content":"a"}],"temperature":true}"#] {
             #expect(throws: APIError.self) { try request(s) }
@@ -66,3 +73,121 @@ import Testing
         #expect(s.hasPrefix("data: {") && s.hasSuffix("\n\n") && s.contains("\"finish_reason\":null"))
     }
 }
+
+@Suite struct ToolAndImageTests {
+    func request(_ s: String) throws -> ChatRequest { try ChatRequest(json: Data(s.utf8)) }
+    @Test func readsTools() throws {
+        let r = try request(#"{"messages":[{"role":"user","content":"天気は？"},{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Tokyo\"}"}}]},{"role":"tool","tool_call_id":"c1","content":"晴れ"}],"tools":[{"type":"function","function":{"name":"weather","parameters":{"type":"object"}}}],"tool_choice":"auto"}"#)
+        #expect(r.tools.count == 1 && r.tools[0]["function"]?["name"]?.string == "weather")
+        #expect(r.messages[1].toolCalls == [FunctionCall(id: "c1", name: "weather", arguments: #"{"city":"Tokyo"}"#)])
+        #expect(r.messages[1].content == "")
+        #expect(r.messages[2].role == "tool" && r.messages[2].toolCallID == "c1" && r.messages[2].content == "晴れ")
+    }
+    @Test func toolChoiceNoneDropsTools() throws {
+        let r = try request(#"{"messages":[{"role":"user","content":"a"}],"tools":[{"type":"function","function":{"name":"f"}}],"tool_choice":"none"}"#)
+        #expect(r.tools.isEmpty)
+    }
+    @Test func objectArgumentsBecomeText() throws {
+        let r = try request(#"{"messages":[{"role":"assistant","tool_calls":[{"function":{"name":"f","arguments":{"a":1}}}]}]}"#)
+        #expect(r.messages[0].toolCalls[0].arguments == #"{"a":1}"#)
+    }
+    @Test func readsTemplateContext() throws {
+        let r = try request(#"{"messages":[{"role":"user","content":"a"}],"chat_template_kwargs":{"enable_thinking":false},"reasoning_effort":"low"}"#)
+        #expect(r.templateContext["enable_thinking"] == .bool(false) && r.templateContext["reasoning_effort"] == .string("low"))
+    }
+    @Test func readsImages() throws {
+        let png = Data([0x89, 0x50, 0x4E, 0x47]).base64EncodedString()
+        let r = try request(#"{"messages":[{"role":"user","content":[{"type":"text","text":"これは？"},{"type":"image_url","image_url":{"url":"data:image/png;base64,\#(png)"}}]}]}"#)
+        #expect(r.hasImages && r.messages[0].images == [Data([0x89, 0x50, 0x4E, 0x47])] && r.messages[0].content == "これは？")
+    }
+    @Test func answersWithToolCalls() throws {
+        let call = FunctionCall(id: "c1", name: "f", arguments: "{}")
+        let body = OpenAIJSON.completion(id: "i", model: "m", created: 1, text: "", finish: "tool_calls", usage: Usage(prompt: 1, completion: 1), toolCalls: [call])
+        let json = JSON(try JSONSerialization.jsonObject(with: body))
+        guard case .array(let choices)? = json["choices"], let message = choices.first?["message"], case .array(let calls)? = message["tool_calls"] else { Issue.record(); return }
+        #expect(calls.first?["function"]?["name"]?.string == "f" && calls.first?["type"]?.string == "function")
+        let chunk = String(decoding: OpenAIJSON.chunk(id: "i", model: "m", created: 1, delta: OpenAIJSON.toolCallsDelta([call])), as: UTF8.self)
+        #expect(chunk.contains("\"index\":0") && chunk.contains("\"tool_calls\""))
+    }
+}
+
+@Suite struct SchedulingTests {
+    @Test func higherPriorityGoesFirst() async throws {
+        let gate = PriorityGate()
+        try await gate.enter()
+        let order = Order()
+        let low = Task { try await gate.enter(.low); await order.add("low"); await gate.leave() }
+        while await gate.waitingCount < 1 { await Task.yield() }
+        let normal = Task { try await gate.enter(.normal); await order.add("normal"); await gate.leave() }
+        while await gate.waitingCount < 2 { await Task.yield() }
+        let high = Task { try await gate.enter(.high); await order.add("high"); await gate.leave() }
+        while await gate.waitingCount < 3 { await Task.yield() }
+        await gate.leave()
+        _ = try await (low.value, normal.value, high.value)
+        #expect(await order.items == ["high", "normal", "low"])
+        #expect(await gate.isBusy == false)
+    }
+    @Test func samePriorityIsFirstComeFirstServed() async throws {
+        let gate = PriorityGate()
+        try await gate.enter()
+        let order = Order()
+        var tasks: [Task<Void, Error>] = []
+        for i in 0..<4 {
+            tasks.append(Task { try await gate.enter(); await order.add("\(i)"); await gate.leave() })
+            while await gate.waitingCount < i + 1 { await Task.yield() }
+        }
+        await gate.leave()
+        for t in tasks { try await t.value }
+        #expect(await order.items == ["0", "1", "2", "3"])
+    }
+    @Test func cancelledWaiterLeavesTheLine() async throws {
+        let gate = PriorityGate()
+        try await gate.enter()
+        let t = Task { try await gate.enter() }
+        while await gate.waitingCount < 1 { await Task.yield() }
+        t.cancel()
+        await #expect(throws: CancellationError.self) { try await t.value }
+        #expect(await gate.waitingCount == 0)
+        await gate.leave()
+        #expect(await gate.isBusy == false)
+    }
+    @Test func planner() {
+        let a = PoolEntry(name: "a", gb: 6, busy: false, lastUsed: 1), b = PoolEntry(name: "b", gb: 6, busy: false, lastUsed: 2)
+        #expect(PoolPlanner.plan(want: "a", wantGB: 6, loaded: [a], budgetGB: 16) == .ready)
+        #expect(PoolPlanner.plan(want: "c", wantGB: 20, loaded: [], budgetGB: 16) == .tooLarge)
+        #expect(PoolPlanner.plan(want: "c", wantGB: 6, loaded: [], budgetGB: 16) == .load(evict: []))
+        // 古いほうから降ろす
+        #expect(PoolPlanner.plan(want: "c", wantGB: 6, loaded: [b, a], budgetGB: 16) == .load(evict: ["a"]))
+        // 使い中は降ろさない
+        var busyA = a; busyA.busy = true
+        #expect(PoolPlanner.plan(want: "c", wantGB: 6, loaded: [b, busyA], budgetGB: 16) == .load(evict: ["b"]))
+        var busyB = b; busyB.busy = true
+        #expect(PoolPlanner.plan(want: "c", wantGB: 6, loaded: [busyB, busyA], budgetGB: 16) == .wait)
+        #expect(PoolPlanner.plan(want: "c", wantGB: 12, loaded: [b, a], budgetGB: 16) == .load(evict: ["a", "b"]))
+    }
+}
+
+@Suite struct AccessTests {
+    @Test func keys() throws {
+        let (key, secret) = APIKey.make(name: "app", priority: .high, canManage: true)
+        #expect(secret.hasPrefix("lsk-") && secret.count > 40 && key.hint == String(secret.suffix(4)) && !key.hash.contains(secret))
+        let c = try Access.caller(authorization: "Bearer \(secret)", keys: [key], required: true)
+        #expect(c == Caller(name: "app", priority: .high, canManage: true))
+        #expect(throws: APIError.self) { try Access.caller(authorization: nil, keys: [key], required: true) }
+        #expect(throws: APIError.self) { try Access.caller(authorization: "Bearer lsk-wrong", keys: [key], required: true) }
+        #expect(throws: APIError.self) { try Access.caller(authorization: "Bearer lsk-wrong", keys: [key], required: false) }
+        // 鍵が要らない設定なら、鍵なしでも今までどおり使える
+        #expect(try Access.caller(authorization: nil, keys: [key], required: false) == Caller(name: nil, priority: .normal, canManage: true))
+        // 鍵が要る設定では、鍵なしで管理はできない
+        let (plain, s2) = APIKey.make(name: "b")
+        #expect(try Access.caller(authorization: "bearer \(s2)", keys: [key, plain], required: true).canManage == false)
+        #expect(APIKey.make(name: "x").secret != APIKey.make(name: "x").secret)
+    }
+    @Test func manageBody() throws {
+        #expect(try ManageRequest(json: Data()).model == nil)
+        #expect(try ManageRequest(json: Data(#"{"model":"m"}"#.utf8)).model == "m")
+        #expect(throws: APIError.self) { try ManageRequest(json: Data(#"{"model":3}"#.utf8)) }
+    }
+}
+
+actor Order { var items: [String] = []; func add(_ s: String) { items.append(s) } }

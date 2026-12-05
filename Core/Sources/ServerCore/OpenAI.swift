@@ -5,43 +5,85 @@ public struct APIError: Error, Sendable, Equatable {
     public init(_ status: Int, _ message: String) { self.status = status; self.message = message }
 }
 
-public struct ChatTurn: Codable, Sendable, Equatable {
+/// 道具の呼び出し（返事の中のもの・会話の履歴の中のもの）。arguments は JSON の文
+public struct FunctionCall: Sendable, Equatable {
+    public var id: String, name: String, arguments: String
+    public init(id: String, name: String, arguments: String) { self.id = id; self.name = name; self.arguments = arguments }
+}
+
+/// 会話の 1 つの発言
+public struct ChatTurn: Sendable, Equatable {
     public var role: String, content: String
-    public init(role: String, content: String) { self.role = role; self.content = content }
+    /// 画像（data: URL から取り出した中身）
+    public var images: [Data]
+    /// assistant が出した道具の呼び出し
+    public var toolCalls: [FunctionCall]
+    /// role が tool のとき、どの呼び出しへの答えか
+    public var toolCallID: String?
+    public var name: String?
+    public init(role: String, content: String, images: [Data] = [], toolCalls: [FunctionCall] = [], toolCallID: String? = nil, name: String? = nil) {
+        self.role = role; self.content = content; self.images = images; self.toolCalls = toolCalls; self.toolCallID = toolCallID; self.name = name
+    }
 }
 
 public struct ChatRequest: Sendable, Equatable {
     public var model: String?
     public var messages: [ChatTurn]
+    /// 道具の定義（OpenAI の形のまま）
+    public var tools: [JSON]
+    /// テンプレートに渡す値（chat_template_kwargs と reasoning_effort）
+    public var templateContext: [String: JSON]
     public var maxTokens: Int?
     public var temperature: Float
     public var topP: Float
     public var stop: [String]
     public var stream: Bool
     public var includeUsage: Bool
+    public var hasImages: Bool { messages.contains { !$0.images.isEmpty } }
+
+    /// 画像 1 枚の上限（バイト）
+    public static let maxImageBytes = 20 * 1024 * 1024
+    static let imageTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"]
 
     public init(json data: Data) throws {
         guard let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw APIError(400, "body must be a JSON object") }
         guard let raw = body["messages"] as? [[String: Any]], !raw.isEmpty else { throw APIError(400, "messages is required") }
-        if let tools = body["tools"] as? [Any], !tools.isEmpty { throw APIError(400, "tools are not supported in this version") }
-        messages = try raw.map { m in
-            guard let role = m["role"] as? String, ["system", "developer", "user", "assistant"].contains(role) else { throw APIError(400, "unsupported role") }
-            let text: String
-            if let s = m["content"] as? String { text = s }
-            else if let parts = m["content"] as? [[String: Any]] {
-                text = try parts.map { p in
-                    guard p["type"] as? String == "text", let t = p["text"] as? String else { throw APIError(400, "only text content is supported in this version") }
-                    return t
-                }.joined()
-            } else { throw APIError(400, "content must be text") }
-            return ChatTurn(role: role == "developer" ? "system" : role, content: text)
+        messages = try raw.map(Self.turn)
+        var tools: [JSON] = []
+        if let list = body["tools"], !(list is NSNull) {
+            guard let list = list as? [Any] else { throw APIError(400, "tools must be an array") }
+            tools = try list.map { t in
+                let tool = JSON(t)
+                guard tool["type"]?.string == "function", let name = tool["function"]?["name"]?.string, !name.isEmpty else {
+                    throw APIError(400, "each tool must be {\"type\": \"function\", \"function\": {\"name\": ...}}")
+                }
+                return tool
+            }
         }
+        if let choice = body["tool_choice"], !(choice is NSNull) {
+            switch choice as? String {
+            case "none": tools = []
+            case "auto": break
+            default: throw APIError(400, "tool_choice supports only \"auto\" and \"none\"")
+            }
+        }
+        self.tools = tools
+        var context: [String: JSON] = [:]
+        if let kwargs = body["chat_template_kwargs"], !(kwargs is NSNull) {
+            guard let kwargs = kwargs as? [String: Any] else { throw APIError(400, "chat_template_kwargs must be an object") }
+            for (k, v) in kwargs { context[k] = JSON(v) }
+        }
+        if let effort = body["reasoning_effort"], !(effort is NSNull) {
+            guard let e = effort as? String, ["low", "medium", "high"].contains(e) else { throw APIError(400, "reasoning_effort must be low, medium or high") }
+            context["reasoning_effort"] = .string(e)
+        }
+        templateContext = context
         func number(_ key: String, _ range: ClosedRange<Double>) throws -> Double? {
             guard let value = body[key], !(value is NSNull) else { return nil }
             guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), range.contains(n.doubleValue) else { throw APIError(400, "\(key) is out of range") }
             return n.doubleValue
         }
-        model = body["model"] as? String
+        model = (body["model"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         maxTokens = try (number("max_completion_tokens", 1...1_000_000) ?? number("max_tokens", 1...1_000_000)).map { Int($0) }
         temperature = Float(try number("temperature", 0...2) ?? 0.7)
         topP = Float(try number("top_p", 0...1) ?? 1)
@@ -49,6 +91,60 @@ public struct ChatRequest: Sendable, Equatable {
         stop.removeAll { $0.isEmpty }
         stream = body["stream"] as? Bool ?? false
         includeUsage = (body["stream_options"] as? [String: Any])?["include_usage"] as? Bool ?? false
+    }
+
+    static func turn(_ m: [String: Any]) throws -> ChatTurn {
+        guard let role = m["role"] as? String, ["system", "developer", "user", "assistant", "tool"].contains(role) else { throw APIError(400, "unsupported role") }
+        var turn = ChatTurn(role: role == "developer" ? "system" : role, content: "")
+        let content = m["content"]
+        if let s = content as? String { turn.content = s }
+        else if let parts = content as? [[String: Any]] {
+            for p in parts {
+                switch p["type"] as? String {
+                case "text":
+                    guard let t = p["text"] as? String else { throw APIError(400, "text content needs text") }
+                    turn.content += t
+                case "image_url":
+                    guard role == "user" else { throw APIError(400, "images are allowed only in user messages") }
+                    let url = (p["image_url"] as? [String: Any])?["url"] as? String ?? p["image_url"] as? String
+                    turn.images.append(try image(url))
+                default: throw APIError(400, "only text and image_url content are supported")
+                }
+            }
+        } else if content == nil || content is NSNull {
+            // 道具を呼んだだけの assistant の発言は、中身が空でよい
+            guard role == "assistant" else { throw APIError(400, "content is required") }
+        } else { throw APIError(400, "content must be text or an array of parts") }
+        if role == "assistant", let calls = m["tool_calls"], !(calls is NSNull) {
+            guard let calls = calls as? [[String: Any]] else { throw APIError(400, "tool_calls must be an array") }
+            turn.toolCalls = try calls.map { c in
+                guard let f = c["function"] as? [String: Any], let name = f["name"] as? String else { throw APIError(400, "tool_calls need function.name") }
+                let args: String
+                if let s = f["arguments"] as? String { args = s }
+                else if let o = f["arguments"] { args = JSON(o).text } else { args = "{}" }
+                return FunctionCall(id: c["id"] as? String ?? "", name: name, arguments: args)
+            }
+        }
+        if role == "tool" { turn.toolCallID = m["tool_call_id"] as? String }
+        turn.name = m["name"] as? String
+        return turn
+    }
+
+    /// 画像は data: URL だけ。この Mac のファイルやネットの画像は読まない
+    static func image(_ url: String?) throws -> Data {
+        guard let url, url.hasPrefix("data:"), let comma = url.firstIndex(of: ",") else {
+            throw APIError(400, "images must be data: URLs (base64). Files and web addresses are not read")
+        }
+        let head = url[url.index(url.startIndex, offsetBy: 5)..<comma].lowercased()
+        let parts = head.split(separator: ";")
+        guard let type = parts.first, imageTypes.contains(String(type)), parts.contains("base64") else {
+            throw APIError(400, "images must be base64 PNG, JPEG, WebP or GIF")
+        }
+        let payload = url[url.index(after: comma)...]
+        guard payload.utf8.count <= maxImageBytes / 3 * 4 + 4, let data = Data(base64Encoded: String(payload), options: .ignoreUnknownCharacters), !data.isEmpty else {
+            throw APIError(400, "the image is too large or not valid base64")
+        }
+        return data
     }
 }
 
@@ -77,6 +173,10 @@ public struct StopFilter: Sendable {
     public mutating func finish() -> String { defer { held = "" }; return stopped ? "" : held }
 }
 
+extension FunctionCall {
+    var json: [String: Any] { ["id": id, "type": "function", "function": ["name": name, "arguments": arguments]] }
+}
+
 public struct Usage: Sendable, Equatable {
     public var prompt: Int, completion: Int
     public init(prompt: Int, completion: Int) { self.prompt = prompt; self.completion = completion }
@@ -88,19 +188,25 @@ public enum OpenAIJSON {
     public static func error(_ e: APIError) -> Data {
         data(["error": ["message": e.message, "type": e.status < 500 ? "invalid_request_error" : "server_error", "code": NSNull(), "param": NSNull()]])
     }
-    public static func models(_ names: [String]) -> Data {
-        data(["object": "list", "data": names.map { ["id": $0, "object": "model", "created": 0, "owned_by": "local"] }])
+    public static func models(_ list: [(id: String, loaded: Bool)]) -> Data {
+        data(["object": "list", "data": list.map { ["id": $0.id, "object": "model", "created": 0, "owned_by": "local", "loaded": $0.loaded] as [String: Any] }])
     }
-    public static func completion(id: String, model: String, created: Int, text: String, finish: String, usage: Usage) -> Data {
-        data(["id": id, "object": "chat.completion", "created": created, "model": model, "usage": usage.json,
-              "choices": [["index": 0, "message": ["role": "assistant", "content": text], "finish_reason": finish]]])
+    public static func completion(id: String, model: String, created: Int, text: String, finish: String, usage: Usage, toolCalls: [FunctionCall] = []) -> Data {
+        var message: [String: Any] = ["role": "assistant", "content": text]
+        if !toolCalls.isEmpty { message["tool_calls"] = toolCalls.map(\.json) }
+        return data(["id": id, "object": "chat.completion", "created": created, "model": model, "usage": usage.json,
+                     "choices": [["index": 0, "message": message, "finish_reason": finish]]])
     }
     /// 少しずつ返すときの 1 回分（Server-Sent Events）
     public static func event(_ body: Data) -> Data { Data("data: ".utf8) + body + Data("\n\n".utf8) }
     public static let doneEvent = Data("data: [DONE]\n\n".utf8)
-    public static func chunk(id: String, model: String, created: Int, delta: [String: String], finish: String? = nil) -> Data {
+    public static func chunk(id: String, model: String, created: Int, delta: [String: Any], finish: String? = nil) -> Data {
         event(data(["id": id, "object": "chat.completion.chunk", "created": created, "model": model,
                     "choices": [["index": 0, "delta": delta, "finish_reason": finish.map { $0 as Any } ?? NSNull()]]]))
+    }
+    /// 少しずつ返すときの、道具の呼び出し
+    public static func toolCallsDelta(_ calls: [FunctionCall]) -> [String: Any] {
+        ["tool_calls": calls.enumerated().map { i, c in var j = c.json; j["index"] = i; return j }]
     }
     public static func usageChunk(id: String, model: String, created: Int, usage: Usage) -> Data {
         event(data(["id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": [[String: Any]](), "usage": usage.json]))
