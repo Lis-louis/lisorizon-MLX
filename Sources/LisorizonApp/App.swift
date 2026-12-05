@@ -43,7 +43,8 @@ import ProtectionCore
             ZStack {
                 MainView(state: state, licenses: $licenses).accessibilityHidden(splash).disabled(splash)
                 if splash, let logo = Splash.logo {
-                    Splash(logo: logo) { withAnimation(.easeOut(duration: 0.45)) { splash = false } }.transition(.opacity).zIndex(1)
+                    // 消える動きは Splash の中で済ませるので、ここでは動きをつけずに取り除く
+                    Splash(logo: logo) { splash = false }.transition(.identity).zIndex(1)
                 }
             }
             .onAppear {
