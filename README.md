@@ -23,9 +23,12 @@
 - **Chat**: talk to an AI that runs on your Mac.
 - **Models**: download from Hugging Face, or choose a folder you already have.
 - **Works with other apps**: an OpenAI-compatible API, available only on this Mac.
+- **Many apps, many models**: loads the model an app asks for and swaps models within a memory limit. Requests that arrive together are handled in turn.
+- **Tool calls and images**: supports OpenAI-style `tools` and images (`image_url` data URLs).
+- **Per-app keys and priority**: choose which apps go first, and optionally refuse apps without a key.
 - **Native**: made with Swift, SwiftUI and [MLX](https://github.com/ml-explore/mlx-swift). English and Japanese, light and dark.
 
-This app is in development. Image input and tool calls are not supported yet.
+This app is in development.
 
 ## Requirements
 
@@ -53,7 +56,11 @@ To uninstall, quit the app and move it to the Trash. Models you downloaded stay 
 2. Click **Use** next to a model.
 3. Type a message and click **Send**.
 
-Models too large for your Mac can't be selected. Click **Unload** to free the memory a model uses.
+Models larger than **Memory for models** (70% of your Mac's memory by default) can't be selected.
+Within that limit you can load several models at once. Choose the chat model at the top.
+Click **Unload** to free the memory a model uses.
+
+Use the **…** menu next to a model to choose whether it reads images (**Automatic** by default: yes if the model has an image part).
 
 ## Protection
 
@@ -66,7 +73,8 @@ Models too large for your Mac can't be selected. Click **Unload** to free the me
 - The app checks your Mac about once a second.
 - After a pause, it waits for things to recover, then restarts slowly.
 - It also pauses when macOS reports serious heat or critically low memory.
-- If swap or memory stays in trouble for 30 seconds, the model is unloaded.
+- If swap or memory stays in trouble for 30 seconds, all models are unloaded.
+- When memory is low, new models are not loaded.
 
 ### Measured example
 
@@ -79,7 +87,7 @@ Averages of three 180-second runs on one Mac, with one model (gpt-oss 20B, 11 GB
 
 ## API
 
-Turn on **Allow other apps**, then use this address:
+Turn on **Allow other apps**, then use this address. The setting is kept the next time you open the app.
 
 ```
 http://127.0.0.1:8081/v1
@@ -87,23 +95,52 @@ http://127.0.0.1:8081/v1
 
 | Path | What it does |
 |---|---|
-| `GET /v1/models` | Shows the model in use |
-| `POST /v1/chat/completions` | Chat, with or without `stream` |
+| `GET /v1/models` | Lists the models you can use (`loaded` tells whether each is loaded) |
+| `POST /v1/chat/completions` | Chat, with `stream`, `tools` and images |
+| `GET /api/v1/status` | Protection state, each model's state, and how many requests are waiting |
+| `POST /api/v1/models/load` | Loads a model (`{"model": "name"}`) |
+| `POST /api/v1/models/unload` | Unloads a model (all models if `model` is left out) |
 
 ```sh
 curl http://127.0.0.1:8081/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"messages":[{"role":"user","content":"Hello"}],"max_tokens":100}'
+  -d '{"model":"gemma-4-e4b-it-4bit","messages":[{"role":"user","content":"Hello"}],"max_tokens":100}'
 ```
 
-> The API has no password. While it is on, other apps and users on the same Mac can use it.
+- **Choosing a model**: put a name from the model list (the folder name) in `model`. If it isn't loaded, it is loaded.
+  If memory is short, models that haven't been used for a while are unloaded; if every model is in use, the request waits.
+  Without `model`, the most recently used model answers. Turn off **Load models by the name in the request** to use loaded models only.
+- **Requests at the same time**: replies are made one at a time so the GPU isn't shared. Waiting requests go in priority order, then in arrival order.
+- **Tool calls**: `tools` and `tool_choice` (`auto` or `none`) work. `tool_calls` in replies and `role: "tool"` results use the OpenAI format.
+- **Images**: put a data URL in `image_url` (base64 PNG, JPEG, WebP or GIF, up to 20 MB each). Files on this Mac and web images are not read. Only models loaded with image support can read them.
+- **Thinking**: `reasoning_effort` (`low`, `medium`, `high`) and `chat_template_kwargs` (for example `{"enable_thinking": false}`) are passed to the model's template. When streaming, thinking is sent as `reasoning_content`.
+- **Port**: change it in **API settings…**.
+
+### Per-app keys
+
+In **API settings…** you can create a key for each app. A key is shown only once (the app stores only its SHA-256).
+
+```sh
+curl http://127.0.0.1:8081/v1/chat/completions -H 'Authorization: Bearer lsk-…' …
+```
+
+- **Priority**: High, Normal or Low. Apps without a key are Normal.
+- **Manage**: only keys with this on can load and unload models.
+- **Require an API key**: when on, requests without a valid key are refused (off by default). Even when off, a wrong key is refused.
+
+> With keys not required (the default), other apps and users on the same Mac can use the API.
+
+### Keep it running
+
+- **Keep running in the menu bar after closing the window**: closing the window doesn't stop the API. Open or quit from the menu bar.
+- **At login, start the API without opening a window**: adds `~/Library/LaunchAgents/com.lisorizon.mlx.plist`. Turning it off removes the file.
 
 ## Good to know
 
 - The app aims to reduce heat and SSD wear. It can't guarantee that your Mac won't fail.
 - Chip temperature is read in a way Apple has not made public. If that fails, the app uses the heat level reported by macOS and never runs at full speed.
 - Swap is measured for the whole Mac, so other apps can keep the AI paused.
-- The limits are 16,384 tokens for input and 8,192 tokens for a reply.
+- The limits are 16,384 tokens for input, 8,192 tokens for a reply, and 32 MB for a request body.
 - Downloads may use a Hugging Face token saved on your Mac.
 
 ## Build
