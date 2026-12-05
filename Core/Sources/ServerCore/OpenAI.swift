@@ -4,8 +4,22 @@ public struct APIError: Error, Sendable, Equatable {
     public var status: Int, message: String
     /// 失敗の種類（OpenAI の code。会話が長すぎるときは context_length_exceeded）
     public var code: String?
-    public init(_ status: Int, _ message: String, code: String? = nil) { self.status = status; self.message = message; self.code = code }
+    /// 何秒後に試してよいか（Retry-After で返す）
+    public var retryAfter: Int?
+    public init(_ status: Int, _ message: String, code: String? = nil, retryAfter: Int? = nil) {
+        self.status = status; self.message = message; self.code = code; self.retryAfter = retryAfter.map { max(1, $0) }
+    }
     public static let contextLengthExceeded = "context_length_exceeded"
+    /// Mac の保護のため止まっている
+    public static let protectionPaused = "protection_paused"
+    /// 空いているメモリが足りない
+    public static let memoryLow = "memory_low"
+    /// 保護のためモデルを降ろした直後で、まだ読み込み直せない
+    public static let modelCooldown = "model_cooldown"
+    /// 使ったばかりのモデルなので、まだ入れ替えられない
+    public static let modelInUse = "model_in_use"
+    /// 待っている頼みが多すぎる
+    public static let tooManyRequests = "too_many_requests"
 }
 
 /// 道具の呼び出し（返事の中のもの・会話の履歴の中のもの）。arguments は JSON の文
@@ -198,7 +212,9 @@ public struct Usage: Sendable, Equatable {
 public enum OpenAIJSON {
     public static func data(_ object: [String: Any]) -> Data { (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8) }
     public static func error(_ e: APIError) -> Data {
-        data(["error": ["message": e.message, "type": e.status < 500 ? "invalid_request_error" : "server_error", "code": e.code.map { $0 as Any } ?? NSNull(), "param": NSNull()]])
+        var body: [String: Any] = ["message": e.message, "type": e.status < 500 ? "invalid_request_error" : "server_error", "code": e.code.map { $0 as Any } ?? NSNull(), "param": NSNull()]
+        if let r = e.retryAfter { body["retry_after"] = r }
+        return data(["error": body])
     }
     public static func models(_ list: [(id: String, loaded: Bool)]) -> Data {
         data(["object": "list", "data": list.map { ["id": $0.id, "object": "model", "created": 0, "owned_by": "local", "loaded": $0.loaded] as [String: Any] }])

@@ -40,8 +40,8 @@ public struct MemoryGuard: Sendable {
     /// 使わないまま、この秒数がたったら降ろす
     public var idleSeconds: Double
     /// 直近 `window` 秒にスワップへ書き出した量がこれを超えたら「スワップしている」とみなす（GB）
-    public var swapOutGB = 0.1
-    public var window: Double = 10
+    public var swapOutGB = 0.05
+    public var window: Double = 5
     /// 読み込んでからスワップがこれだけ増えたら降ろす（GB）
     public var swapGrowGB = 1.0
     /// 返事の途中のモデルしかなく、圧迫やスワップがこの秒数続いたら、返事を止めて降ろす

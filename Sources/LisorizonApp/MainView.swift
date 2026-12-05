@@ -646,6 +646,7 @@ struct ModelsSheet: View {
                 Text(m.name).lineLimit(1).truncationMode(.middle).help(m.name)
                 HStack(spacing: 6) {
                     Text(String(format: "%.1f GB", m.gb))
+                    if state.isLarge(m) { Text(L("大きいモデル・ほかと並べない", "Large · runs alone")).help(L("Mac のメモリの 40% 以上を使うので、読み込むときはほかのモデルを降ろします。", "Uses 40% or more of your Mac's memory, so other models are unloaded when it loads.")) }
                     if loading { Text(L("読み込み中…", "Loading…")) }
                     else if let s { Text(s.busy ? L("使用中", "In use") : L("読み込み済み", "Loaded")); if s.vision { Image(systemName: "photo").accessibilityLabel(L("画像も読む", "Reads images")) } }
                 }.font(.caption).foregroundStyle(.secondary)

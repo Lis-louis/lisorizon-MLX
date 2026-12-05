@@ -7,16 +7,19 @@ public enum Priority: String, Codable, Sendable, CaseIterable, Identifiable {
     public var rank: Int { switch self { case .low: 0; case .normal: 1; case .high: 2 } }
 }
 
-/// 生成の順番待ち。一度に 1 つだけ通す。優先度の高い頼みが先、同じなら先に来た順。
-/// 取り消された待ち人は列から外れる。
+/// 生成の順番待ち。一度に 1 つだけ通す。優先度の高い頼みが先。
+/// 同じ優先度では、アプリ（owner）ごとにかわりばんこにする（一つのアプリが頼み続けても、ほかのアプリが待たされ続けない）。
+/// 同じアプリの中では先に来た順。取り消された待ち人は列から外れる。
 public actor PriorityGate {
     private struct Waiter {
-        let id: UUID, rank: Int, order: Int
+        let id: UUID, rank: Int, order: Int, owner: String
         let continuation: CheckedContinuation<Void, any Error>
     }
     private var busy = false
     private var waiting: [Waiter] = []
     private var counter = 0
+    /// アプリごとに、最後に通した番号
+    private var served: [String: Int] = [:]
 
     public init() {}
 
@@ -24,16 +27,16 @@ public actor PriorityGate {
     public var waitingCount: Int { waiting.count }
     public var isBusy: Bool { busy }
 
-    public func enter(_ priority: Priority = .normal) async throws {
+    public func enter(_ priority: Priority = .normal, owner: String = "") async throws {
         try Task.checkCancellation()
-        if !busy { busy = true; return }
-        let id = UUID()
         counter += 1
+        if !busy { busy = true; served[owner] = counter; return }
+        let id = UUID()
         let order = counter
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
                 if Task.isCancelled { c.resume(throwing: CancellationError()) }
-                else { waiting.append(Waiter(id: id, rank: priority.rank, order: order, continuation: c)) }
+                else { waiting.append(Waiter(id: id, rank: priority.rank, order: order, owner: owner, continuation: c)) }
             }
         } onCancel: {
             Task { await self.drop(id) }
@@ -41,10 +44,13 @@ public actor PriorityGate {
     }
 
     public func leave() {
-        guard let next = waiting.indices.max(by: { a, b in
-            waiting[a].rank != waiting[b].rank ? waiting[a].rank < waiting[b].rank : waiting[a].order > waiting[b].order
-        }) else { busy = false; return }
-        waiting.remove(at: next).continuation.resume()
+        // 優先度が高い → 長く通していないアプリ → 先に来た、の順で選ぶ
+        func key(_ w: Waiter) -> (Int, Int, Int) { (w.rank, -(served[w.owner] ?? 0), -w.order) }
+        guard let next = waiting.indices.max(by: { key(waiting[$0]) < key(waiting[$1]) }) else { busy = false; return }
+        let w = waiting.remove(at: next)
+        counter += 1; served[w.owner] = counter
+        if served.count > 256 { served = served.filter { name, _ in waiting.contains { $0.owner == name } } }
+        w.continuation.resume()
     }
 
     private func drop(_ id: UUID) {
@@ -61,7 +67,11 @@ public struct PoolEntry: Sendable, Equatable {
     public var busy: Bool
     /// 最後に使った時刻（大きいほど新しい）
     public var lastUsed: Double
-    public init(name: String, gb: Double, busy: Bool, lastUsed: Double) { self.name = name; self.gb = gb; self.busy = busy; self.lastUsed = lastUsed }
+    /// 最後に使ってからの秒数
+    public var idleSeconds: Double
+    public init(name: String, gb: Double, busy: Bool, lastUsed: Double, idleSeconds: Double = .infinity) {
+        self.name = name; self.gb = gb; self.busy = busy; self.lastUsed = lastUsed; self.idleSeconds = idleSeconds
+    }
 }
 
 public enum PoolPlan: Sendable, Equatable {
@@ -73,6 +83,8 @@ public enum PoolPlan: Sendable, Equatable {
     case wait
     /// 上限より大きく、読み込めない
     case tooLarge
+    /// 使ったばかりのモデルを降ろすことになるので、この秒数あとまで入れ替えない
+    case tooSoon(Double)
 }
 
 /// メモリの上限の中で、どのモデルを降ろして読み込むかを決める
@@ -86,19 +98,50 @@ public enum PoolPlanner {
 
     /// - Parameters:
     ///   - budgetGB: モデルに使ってよいメモリの合計
-    public static func plan(want: String, wantGB: Double, loaded: [PoolEntry], budgetGB: Double) -> PoolPlan {
+    ///   - largeGB: これ以上を使う「大きいモデル」は、ほかのモデルと並べて読み込まない（Mac のメモリの 40%）
+    ///   - keepRecentSeconds: これより最近使ったモデルは降ろさない（アプリ同士が別々のモデルを頼み合って、入れ替えを繰り返さないため）
+    public static func plan(want: String, wantGB: Double, loaded: [PoolEntry], budgetGB: Double,
+                            largeGB: Double = .infinity, keepRecentSeconds: Double = 0) -> PoolPlan {
         if loaded.contains(where: { $0.name == want }) { return .ready }
         let need = cost(wantGB)
         guard need <= budgetGB else { return .tooLarge }
-        var free = budgetGB - loaded.reduce(0) { $0 + cost($1.gb) }
-        if free >= need { return .load(evict: []) }
-        var evict: [String] = []
-        // 長く使っていない順に降ろす
-        for e in loaded.filter({ !$0.busy }).sorted(by: { $0.lastUsed < $1.lastUsed }) {
-            evict.append(e.name)
+        // 大きいモデルを読むならほかをすべて、小さいモデルを読むなら大きいモデルを、先に降ろす
+        var evict = need >= largeGB ? loaded : loaded.filter { cost($0.gb) >= largeGB }
+        var free = budgetGB - loaded.reduce(0) { $0 + cost($1.gb) } + evict.reduce(0) { $0 + cost($1.gb) }
+        // 足りなければ、長く使っていない順に降ろす
+        for e in loaded.filter({ e in !e.busy && !evict.contains { $0.name == e.name } }).sorted(by: { $0.lastUsed < $1.lastUsed }) where free < need {
+            evict.append(e)
             free += cost(e.gb)
-            if free >= need { return .load(evict: evict) }
         }
-        return .wait
+        if free < need || evict.contains(where: \.busy) { return .wait }
+        if let recent = evict.map(\.idleSeconds).min(), recent < keepRecentSeconds { return .tooSoon(keepRecentSeconds - recent) }
+        return .load(evict: evict.map(\.name))
     }
+}
+
+/// 頼みの数の上限。アプリごとと全体で、同時に受けている頼み（待っているものを含む）を数える
+public final class Admission: @unchecked Sendable {
+    public let perCaller: Int, total: Int
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+    private var sum = 0
+    public init(perCaller: Int = 4, total: Int = 16) { self.perCaller = perCaller; self.total = total }
+
+    /// 受けられなければ 429 を投げる。受けたら、終わったときに leave を呼ぶ
+    public func enter(_ who: String) throws {
+        try lock.withLock {
+            if sum >= total { throw APIError(429, "too many requests are waiting; try again later", code: APIError.tooManyRequests, retryAfter: 5) }
+            if counts[who, default: 0] >= perCaller {
+                throw APIError(429, "this app already has \(perCaller) requests running or waiting; try again later", code: APIError.tooManyRequests, retryAfter: 5)
+            }
+            counts[who, default: 0] += 1; sum += 1
+        }
+    }
+    public func leave(_ who: String) {
+        lock.withLock {
+            guard let n = counts[who], n > 0 else { return }
+            counts[who] = n == 1 ? nil : n - 1; sum -= 1
+        }
+    }
+    public var running: Int { lock.withLock { sum } }
 }

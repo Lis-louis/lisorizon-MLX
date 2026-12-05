@@ -310,6 +310,7 @@ struct APIPane: View {
                     }.labelsHidden().fixedSize()
                     Toggle(L("管理", "Manage"), isOn: Binding(get: { k.canManage }, set: { var c = k; c.canManage = $0; state.updateKey(c) })).toggleStyle(.checkbox)
                         .help(L("モデルの読み込み・降ろす・ダウンロードを頼める", "Can load, unload and download models"))
+                    KeyRulesMenu(state: state, key: k)
                     Button { state.removeKey(k) } label: { Image(systemName: "trash") }.buttonStyle(.plain).accessibilityLabel(L("鍵を消す", "Delete key"))
                 }
             }
@@ -320,8 +321,10 @@ struct APIPane: View {
                 Button(L("鍵を作る", "Create key")) { state.addKey(name: keyName, priority: keyPriority, canManage: keyManage); keyName = "" }
                     .disabled(keyName.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            note(L("優先度の高い頼みが先に動きます（同じなら先に来た順）。鍵のないアプリは「ふつう」、この画面の会話は「高い」です。",
-                   "Higher-priority requests run first; equal ones run in arrival order. Apps without a key are Normal; chats in this app are High."))
+            note(L("優先度の高い頼みが先に動きます。同じ優先度なら、アプリごとにかわりばんこです。鍵のないアプリは「ふつう」、この画面の会話は「高い」です。新しい鍵は、すでに読み込んだモデルだけ使えます（「…」で変えられます）。",
+                   "Higher-priority requests run first; apps with the same priority take turns. Apps without a key are Normal; chats in this app are High. New keys can use only models that are already loaded (change this with “…”)."))
+            note(L("どのアプリも、同時に頼めるのは 4 件まで（全体で 16 件）です。保護で止まっているときや、保護のためにモデルを降ろした直後（5 分）は、待たせずに「あとで」（Retry-After）と返します。",
+                   "Each app can have up to 4 requests at once (16 in total). While protection is pausing the AI, or for 5 minutes after models were unloaded for protection, requests get an immediate “try later” (Retry-After) instead of waiting."))
         }
         .alert(L("新しい鍵", "New API key"), isPresented: Binding(get: { state.newKey != nil }, set: { if !$0 { state.newKey = nil } })) {
             Button(L("コピーして閉じる", "Copy and close")) {
@@ -417,4 +420,46 @@ enum CLIInstaller {
 
 extension Priority {
     var title: String { switch self { case .low: L("低い", "Low"); case .normal: L("ふつう", "Normal"); case .high: L("高い", "High") } }
+}
+
+/// 鍵ごとの決まり（自動の読み込み・使えるモデル・返事の長さ）
+private struct KeyRulesMenu: View {
+    @Bindable var state: AppState
+    let key: APIKey
+    var body: some View {
+        Menu {
+            Picker(L("モデルの自動の読み込み", "Auto-load models"), selection: Binding(get: { key.autoLoad.map { $0 ? 1 : 0 } ?? -1 }, set: { v in
+                var c = key; c.autoLoad = v < 0 ? nil : v == 1; state.updateKey(c)
+            })) {
+                Text(L("しない（読み込み済みのモデルだけ）", "Off (loaded models only)")).tag(0)
+                Text(L("する", "On")).tag(1)
+                Text(L("API の設定に従う", "Follow the API setting")).tag(-1)
+            }.pickerStyle(.inline)
+            Divider()
+            Section(L("使えるモデル", "Models it can use")) {
+                Toggle(L("すべて", "All"), isOn: Binding(get: { key.models == nil }, set: { on in
+                    var c = key; c.models = on ? nil : (state.loaded.map(\.name)); state.updateKey(c)
+                }))
+                ForEach(state.models) { m in
+                    Toggle(m.name, isOn: Binding(get: { key.models?.contains(m.name) ?? true }, set: { on in
+                        var c = key
+                        var list = c.models ?? state.models.map(\.name)
+                        if on { if !list.contains(m.name) { list.append(m.name) } } else { list.removeAll { $0 == m.name } }
+                        c.models = list.count == state.models.count && Set(list) == Set(state.models.map(\.name)) ? nil : list
+                        state.updateKey(c)
+                    }))
+                }
+            }
+            Divider()
+            Picker(L("返事の長さの上限", "Reply length limit"), selection: Binding(get: { key.maxTokens ?? 0 }, set: { v in
+                var c = key; c.maxTokens = v == 0 ? nil : v; state.updateKey(c)
+            })) {
+                Text(L("なし", "None")).tag(0)
+                ForEach([512, 1024, 2048, 4096, 8192], id: \.self) { Text(L("\($0) 字句", "\($0) tokens")).tag($0) }
+                if let m = key.maxTokens, ![512, 1024, 2048, 4096, 8192].contains(m) { Text(L("\(m) 字句", "\(m) tokens")).tag(m) }
+            }
+        } label: { Image(systemName: "ellipsis.circle") }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help(L("このアプリの決まり", "Rules for this app")).accessibilityLabel(L("このアプリの決まり", "Rules for this app"))
+    }
 }

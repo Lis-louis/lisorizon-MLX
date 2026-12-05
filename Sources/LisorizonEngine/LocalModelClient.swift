@@ -28,7 +28,7 @@ public struct LocalModelClient: ModelClient {
                     let lease = try await pool.lease(body.model, autoLoad: true)
                     do {
                         request.contextLimit = await pool.contextLimit(lease.engine.name, task: body.task)
-                        for try await e in lease.engine.generate(request, pacer: pacer(), priority: priority) {
+                        for try await e in lease.engine.generate(request, pacer: pacer(), priority: priority, owner: "app") {
                             switch e {
                             case .text(let t): continuation.yield(.text(t))
                             case .reasoning(let t): continuation.yield(.reasoning(t))

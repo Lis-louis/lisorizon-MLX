@@ -124,14 +124,15 @@ public final class Engine: Sendable {
 
     public static func releaseMemory() { Memory.clearCache() }
 
-    public func generate(_ request: ChatRequest, pacer: any Pacer, priority: Priority = .normal) -> AsyncThrowingStream<GenerationEvent, Error> {
+    /// - owner: 頼んだアプリ。同じ優先度ではアプリごとにかわりばんこにする
+    public func generate(_ request: ChatRequest, pacer: any Pacer, priority: Priority = .normal, owner: String = "") -> AsyncThrowingStream<GenerationEvent, Error> {
         AsyncThrowingStream { continuation in
             let id = UUID()
             guard self.jobs.reserve(id) else { continuation.finish(throwing: CancellationError()); return }
             let task = Task {
                 defer { self.jobs.remove(id) }
                 do {
-                    try await self.turn.enter(priority)
+                    try await self.turn.enter(priority, owner: owner)
                     do { try await self.run(request, pacer: pacer) { continuation.yield($0) } }
                     catch { await self.turn.leave(); throw error }
                     await self.turn.leave()

@@ -194,6 +194,10 @@ struct PendingApproval: Identifiable {
     }
 
     var memoryGB: Double { Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824 }
+    /// Mac のメモリのこの割合以上を使うモデルは、1 つだけ動かす（最低限の保護。設定では変えない）
+    static let largeShare = 0.4
+    /// 大きいモデルか（ほかのモデルと並べて読み込まない）
+    func isLarge(_ m: ModelInfo) -> Bool { PoolPlanner.cost(m.gb) >= memoryGB * Self.largeShare }
     var budgetGB: Double { memoryGB * Double(config.models.memoryPercent) / 100 }
     /// 大きすぎるモデルは読み込まない（スワップを防ぐ）
     func fits(_ m: ModelInfo) -> Bool { PoolPlanner.cost(m.gb) <= budgetGB }
@@ -207,7 +211,7 @@ struct PendingApproval: Identifiable {
         }, available: { MacSensorReader.memory()?.availableGB }, lowMemory: { need, free in
             String(format: L("空いているメモリが足りないため、読み込みませんでした（要るのは約 %.0f GB、空きは %.0f GB）。ほかのアプリを閉じてから試してください。",
                              "Not enough free memory, so the model was not loaded (needs about %.0f GB, %.0f GB free). Close other apps and try again."), need, free)
-        }, contextMode: config.chat.contextMode, contextTokens: config.chat.contextTokens, growForWork: config.chat.growForWork)
+        }, largeGB: memoryGB * Self.largeShare, contextMode: config.chat.contextMode, contextTokens: config.chat.contextTokens, growForWork: config.chat.growForWork)
         let pool = self.pool
         Task { await pool.setPolicy(policy) }
     }
@@ -227,7 +231,9 @@ struct PendingApproval: Identifiable {
             let since = swapHaltSince ?? Date(); swapHaltSince = since
             if Date().timeIntervalSince(since) > 30 {
                 swapHaltSince = nil
-                await unloadAll()
+                stop()
+                await pool.unloadForProtection()
+                loaded = await pool.loaded
                 error = L("Mac を守るため、モデルをメモリから降ろしました。ほかの重いアプリを閉じるか、Mac を再起動してください。",
                           "Models were unloaded to protect your Mac. Close other heavy apps or restart your Mac.")
             }
@@ -242,11 +248,14 @@ struct PendingApproval: Identifiable {
         switch action {
         case .unload(let names, let r):
             reason = r
-            for n in names { if chatModel == n, generating { continue }; await pool.unload(n) }
+            let names = names.filter { !(chatModel == $0 && generating) }
+            if r == .idle { for n in names { await pool.unload(n) } } else { await pool.unloadForProtection(names) }
             loaded = await pool.loaded
         case .unloadAll(let r):
             reason = r
-            await unloadAll()
+            stop()
+            await pool.unloadForProtection()
+            loaded = await pool.loaded
         }
         switch reason {
         case .idle: break   // しばらく使っていないだけなので、知らせない（次に送ると読み込み直す）
@@ -466,6 +475,12 @@ struct PendingApproval: Identifiable {
         let governor = self.governor, shared = self.shared
         let context = ServerContext(pool: pool, pacer: { GovernorPacer(governor) }, access: { shared.access },
                                     protection: { Self.protectionJSON(governor.status) }, version: Self.version,
+                                    paused: {
+                                        let d = governor.decision
+                                        guard d.isHalted else { return nil }
+                                        return ("paused to protect this Mac (\(d.reasons.map { "\($0)" }.joined(separator: ", "))); try again later",
+                                                Int(max(10, governor.settings.cooldownSeconds)))
+                                    },
                                     pull: { name in try await MainActor.run { try self.pull(name) } },
                                     download: { shared.download })
         let s = APIServer(port: UInt16(port), context: context)

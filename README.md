@@ -151,7 +151,8 @@ lisorizon help                         # all commands
 - After a pause, it waits for things to recover, then restarts slowly.
 - It also pauses when macOS reports serious heat or critically low memory.
 - Unused models are unloaded after the time set in Settings (10 minutes at first). They load again when you send the next message.
-- Models are unloaded right away when macOS reports memory pressure, when the Mac starts writing to swap, or when swap grows by 1 GB after loading.
+- Models are unloaded right away when macOS reports memory pressure, when the Mac wrote to swap in the last 5 seconds, or when swap grows by 1 GB after loading.
+- A model that uses 40% or more of your Mac's memory runs alone: other models are unloaded before it loads, and none load next to it. This is part of basic protection and can't be changed.
 - If swap or memory stays in trouble for 30 seconds, all models are unloaded.
 - Even within the memory limit, a model isn't loaded when other apps leave too little free memory (less than the model plus 2 GB).
 - When memory is low, new models are not loaded.
@@ -210,6 +211,24 @@ curl http://127.0.0.1:8081/v1/chat/completions -H 'Authorization: Bearer lsk-…
 - **Priority**: High, Normal or Low. Apps without a key are Normal.
 - **Manage**: only keys with this on can load and unload models.
 - **Require an API key**: when on, requests without a valid key are refused (off by default). Even when off, a wrong key is refused.
+- **Rules for each key** (the “…” button): whether the app may load models by name (new keys: off, so they use only models that are already loaded), which models it may use, and a limit on reply length.
+
+### For app developers
+
+Several apps can share lisorizon-MLX. To keep the Mac safe, the API may turn a request away instead of making it wait. Please handle these:
+
+| Status | `error.code` | Meaning |
+|---|---|---|
+| 503 | `protection_paused` | The AI is paused to protect the Mac (heat, swap, memory, battery). |
+| 503 | `memory_low` | Not enough free memory to load the model. |
+| 503 | `model_cooldown` | Models were just unloaded to protect the Mac; they won't be reloaded by apps for 5 minutes. |
+| 503 | `model_in_use` | Loading this model would unload one used in the last 2 minutes. |
+| 429 | `too_many_requests` | The app already has 4 requests running or waiting (16 in total). |
+
+- These replies carry a `Retry-After` header and `error.retry_after` (seconds). Wait at least that long before trying again; don't retry in a tight loop.
+- Requests in the same priority take turns between apps.
+- If your app closes the connection, the reply stops right away and the GPU is freed.
+- `GET /api/v1/status` shows the protection state, loaded models and the number of requests.
 
 > With keys not required (the default), other apps and users on the same Mac can use the API.
 
