@@ -82,6 +82,18 @@ struct GeneralPane: View {
             Toggle(L("ログインしたら、窓を出さずに API を始める", "At login, start the API without opening a window"), isOn: $state.openAtLogin)
             note(L("次のログインから効きます。アプリを別の場所に動かしたら、一度このアプリを開いてください。", "Takes effect from the next login. If you move the app, open it once."))
         }
+        Section(L("アップデート", "Updates")) {
+            Toggle(L("新しい版が出たら知らせる", "Notify me when a new version is available"), isOn: $state.config.general.checkUpdates)
+            HStack {
+                Text(L("いまの版：\(AppState.version)", "Current version: \(AppState.version)")).foregroundStyle(.secondary)
+                Spacer()
+                if state.checkingUpdate { ProgressView().controlSize(.small) }
+                if let u = state.update { Button(L("\(u.version) を入手…", "Get \(u.version)…")) { state.openRelease(u) } }
+                Button(L("今すぐ確かめる", "Check Now")) { Task { await state.checkForUpdates(manual: true) } }.disabled(state.checkingUpdate)
+            }
+            note(L("1 日に 1 回、GitHub に最新の版を問い合わせます。送るのはアプリの名前と版だけです。自動では入れ替えません。知らせを押すとダウンロードのページが開くので、そこから入れてください。",
+                   "Once a day, the app asks GitHub for the latest version. It sends only the app's name and version. Nothing is installed automatically: click the notice to open the download page."))
+        }
         Section(L("設定のファイル", "Settings file")) {
             LabeledContent(L("場所", "Location")) { Text(Paths.config.path).font(.caption.monospaced()).textSelection(.enabled) }
             note(L("アプリと CLI（lisorizon）は同じ設定を使います。どちらで変えても、もう一方に効きます。", "The app and the CLI (lisorizon) share these settings. A change in one applies to the other."))

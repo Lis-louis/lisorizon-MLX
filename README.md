@@ -52,6 +52,11 @@ This app is in development.
 > If you trust where you got it, go to **System Settings → Privacy & Security → Open Anyway** ([Apple's guide](https://support.apple.com/en-us/102445)).
 > Macs managed by a company or school may not allow this. You can also build it from source.
 
+**Updates**: once a day the app asks GitHub for the latest version (it sends only the app's name and version).
+When a new version is out, you get a Mac notification and a button at the bottom of the sidebar that opens the download page.
+To update, quit the app and replace it in Applications with the new one. Your settings, chats and models stay.
+You can turn this off, or check right away, in **Settings → General** (or **lisorizon-MLX → Check for Updates…**).
+
 To uninstall, quit the app and move it to the Trash. Models you downloaded stay in your model folder
 (by default `~/Library/Application Support/lisorizon-MLX/models`), so delete that folder too if you don't need them.
 

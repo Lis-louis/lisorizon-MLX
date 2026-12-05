@@ -7,6 +7,7 @@ import MacSensors
 import Observation
 import ProtectionCore
 import ServerCore
+import UserNotifications
 
 /// モデルを画像の形で読み込むか
 enum VisionMode: String, CaseIterable, Identifiable {
@@ -98,6 +99,10 @@ struct PendingApproval: Identifiable {
     private var job: Task<Void, Never>?
     private var downloadJob: Task<Void, Never>?
     private var swapHaltSince: Date?
+    /// 新しい版（無ければ nil）
+    var update: Release?
+    var checkingUpdate = false
+    private let launchedAt = ProcessInfo.processInfo.systemUptime
     /// 使っていないモデルや、スワップしそうなときにモデルを降ろす
     private var memoryGuard = MemoryGuard(idleSeconds: 600)
     private var closing = false
@@ -226,6 +231,10 @@ struct PendingApproval: Identifiable {
         if chatModel == nil { chatModel = ready.contains(config.chat.model ?? "") ? config.chat.model : ready.first }
         if let m = chatModel { limits = (await pool.contextLimit(m, task: .chat), await pool.contextLimit(m, task: .work)) } else { limits = nil }
         await guardMemory()
+        if config.general.checkUpdates, !checkingUpdate, ProcessInfo.processInfo.systemUptime - launchedAt > 20,
+           Date().timeIntervalSince(UserDefaults.standard.object(forKey: "lastUpdateCheck") as? Date ?? .distantPast) > Updates.interval {
+            Task { await checkForUpdates() }
+        }
         // スワップ・メモリの停止は、休むだけでは減らない。30 秒続いたらモデルを降ろす
         if decision.reasons.contains(.swap) || decision.reasons.contains(.memory), !loaded.isEmpty {
             let since = swapHaltSince ?? Date(); swapHaltSince = since
@@ -238,6 +247,51 @@ struct PendingApproval: Identifiable {
                           "Models were unloaded to protect your Mac. Close other heavy apps or restart your Mac.")
             }
         } else { swapHaltSince = nil }
+    }
+
+    /// 新しい版が出たかを確かめる。manual（利用者が押した）なら、結果を知らせる
+    func checkForUpdates(manual: Bool = false) async {
+        guard !checkingUpdate, Self.version != "dev" || manual else { return }
+        checkingUpdate = true
+        defer { checkingUpdate = false }
+        let d = UserDefaults.standard
+        d.set(Date(), forKey: "lastUpdateCheck")
+        do {
+            if let r = try await Updates.latest(current: Self.version), Updates.isNewer(r.version, than: Self.version) {
+                update = r
+                if manual { error = L("新しい版 \(r.version) が出ています。左の欄の下の案内から入手できます。", "Version \(r.version) is available. Get it from the button at the bottom of the sidebar.") }
+                else { notifyUpdate(r) }
+            } else {
+                update = nil
+                if manual { error = L("最新の版です（\(Self.version)）。", "You're up to date (\(Self.version)).") }
+            }
+        } catch {
+            // つながらないときは、1 時間後にもう一度
+            d.set(Date().addingTimeInterval(3600 - Updates.interval), forKey: "lastUpdateCheck")
+            if manual { self.error = L("確かめられませんでした。ネットにつながっているか確かめてください。", "Couldn't check. Make sure you're connected to the internet.") }
+        }
+    }
+
+    /// Mac の通知で知らせる。同じ版は一度だけ
+    private func notifyUpdate(_ r: Release) {
+        let d = UserDefaults.standard
+        guard d.string(forKey: "notifiedVersion") != r.version else { return }
+        let title = L("lisorizon-MLX の新しい版が出ました", "A new version of lisorizon-MLX is available")
+        let body = L("\(r.name) を入れられます。押すと、ダウンロードのページを開きます。", "\(r.name) is ready. Click to open the download page.")
+        let id = "update-\(r.version)", link = r.url.absoluteString, version = r.version
+        Task {
+            let center = UNUserNotificationCenter.current()
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            let c = UNMutableNotificationContent()
+            c.title = title; c.body = body; c.sound = .default; c.userInfo = ["url": link]
+            do { try await center.add(UNNotificationRequest(identifier: id, content: c, trigger: nil)); d.set(version, forKey: "notifiedVersion") } catch {}
+        }
+    }
+
+    /// リリースのページを開く（このリポジトリのページだけ）
+    func openRelease(_ r: Release) {
+        guard r.url.absoluteString.hasPrefix(Updates.pages) else { return }
+        NSWorkspace.shared.open(r.url)
     }
 
     /// 使っていないモデルを降ろす。Mac がメモリの圧迫を知らせたときや、スワップへ書き出し始めたときは、すぐ降ろす

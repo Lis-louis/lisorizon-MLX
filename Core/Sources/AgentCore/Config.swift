@@ -42,6 +42,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public struct General: Codable, Sendable, Equatable {
         /// 窓を閉じてもメニューバーで動き続ける
         public var keepRunning = false
+        /// 新しい版が出たら知らせる（1 日に 1 回、GitHub に問い合わせる）
+        public var checkUpdates = true
         public init() {}
     }
     public struct Protection: Codable, Sendable, Equatable {
@@ -201,6 +203,7 @@ extension AppConfig.General {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         keepRunning = try c.decodeIfPresent(Bool.self, forKey: .keepRunning) ?? false
+        checkUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkUpdates) ?? true
     }
 }
 extension AppConfig.Protection {
