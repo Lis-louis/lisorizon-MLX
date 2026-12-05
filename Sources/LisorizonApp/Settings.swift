@@ -399,7 +399,7 @@ enum CLIInstaller {
     static let examples: [(String, String)] = [
         ("lisorizon", L("端末で会話する", "Chat in the terminal")),
         ("lisorizon \"質問\"", L("1 回だけ聞く", "Ask once")),
-        ("lisorizon agent", L("いまのフォルダで作業する（Codex のように）", "Work in the current folder (like Codex)")),
+        ("lisorizon agent", L("いまのフォルダで作業する", "Work in the current folder")),
         ("lisorizon exec --work \"…\"", L("作業を 1 回だけ頼む", "Run one task")),
         ("lisorizon models", L("モデルの一覧", "List models")),
         ("lisorizon status", L("保護とモデルの様子", "Protection and model status")),

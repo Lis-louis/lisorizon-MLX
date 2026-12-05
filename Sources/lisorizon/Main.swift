@@ -407,7 +407,7 @@ struct Options {
         使い方:
           lisorizon                        端末で会話する
           lisorizon "質問"                  1 回だけ聞く（exec と同じ）
-          lisorizon agent                  いまのフォルダで作業する（ファイル・コマンド。Codex のように）
+          lisorizon agent                  いまのフォルダで作業する（ファイル・コマンド）
           lisorizon exec [--work] "頼み"    1 回だけ頼む。"-" で標準入力から読む
           lisorizon resume [id]            保存した会話を再開する（id なしで一覧）
           lisorizon history [言葉]          保存した会話の一覧
@@ -434,7 +434,7 @@ struct Options {
         Usage:
           lisorizon                        chat in the terminal
           lisorizon "question"             ask once (same as exec)
-          lisorizon agent                  work in the current folder (files and commands, like Codex)
+          lisorizon agent                  work in the current folder (files and commands)
           lisorizon exec [--work] "task"   run one request; "-" reads standard input
           lisorizon resume [id]            resume a saved conversation (lists them without an id)
           lisorizon history [words]        list saved conversations

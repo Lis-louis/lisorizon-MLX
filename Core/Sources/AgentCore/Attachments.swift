@@ -20,7 +20,7 @@ public enum Attachments {
     }
 }
 
-/// 作業フォルダの変更を点検してもらう（Codex の /review）
+/// 作業フォルダの変更を点検してもらう
 public enum Review {
     public static func message(workspace: URL, focus: String = "") async -> StoredMessage {
         let cmd = "git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo NOT_GIT; exit 0; }; git status --short; echo ---; git diff HEAD --stat; echo ---; git diff HEAD"

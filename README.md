@@ -22,7 +22,7 @@
 - **Always on**: choose from three protection levels. Basic protection can't be turned off.
 - **Chat**: talk to an AI that runs on your Mac. Chats are saved, searchable, and can be resumed.
 - **Agent**: the AI uses tools to help with everyday tasks: calculations, organizing files, Calendar and Reminders, and web search. It always asks before changing things.
-- **Work mode**: pick a folder and the AI reads and edits its files and runs commands (like Codex). Commands run in a macOS sandbox.
+- **Work mode**: pick a folder and the AI reads and edits its files and runs commands. Commands run in a macOS sandbox.
 - **Conversation length that fits your memory**: the limit comes from your memory and the model, and grows for work. Near the limit, earlier messages are summarized.
 - **CLI**: use `lisorizon` in Terminal to chat, work, and manage models. It goes through the app's API, so protection still applies.
 - **Settings**: open with ⌘,. Everything starts at the recommended values, with **Restore recommended** for each section. The app and the CLI share the same settings.
@@ -93,7 +93,7 @@ With a model that supports tool calling (Qwen3, gpt-oss, Gemma and others), the 
 
 ### Work mode
 
-Click **Work** and pick a folder to give the AI tasks in that folder (like Codex).
+Click and hold the **New Chat** button (or press ⇧⌘N), then pick a folder to give the AI tasks in that folder.
 
 - The AI reads files in the folder, edits them, and runs commands to check its work.
 - Commands run in a macOS sandbox. They can write only to the work folder and temporary folders, and can't use the network by default.
@@ -124,7 +124,7 @@ The AI runs through the app's API, so protection, memory limits and queueing all
 ```sh
 lisorizon                              # chat in the terminal
 lisorizon "Plan my day"                # ask once
-lisorizon agent                        # work in the current folder (like Codex)
+lisorizon agent                        # work in the current folder
 lisorizon exec --work "Fix the tests"  # run one task
 git diff | lisorizon "Explain this change"
 lisorizon resume                       # list saved chats (lisorizon resume <id> to continue)

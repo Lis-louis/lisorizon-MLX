@@ -5,6 +5,7 @@ import ServerCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// 本画面。Mac のふつうの作り（左の欄・上の帯・会話）に、藤色と夜空の差し色を少しだけ入れる
 struct MainView: View {
     @Bindable var state: AppState
     @Binding var licenses: Bool
@@ -14,16 +15,14 @@ struct MainView: View {
     @State private var newTitle = ""
     @State private var dropping = false
     @FocusState private var writing: Bool
-    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar.frame(width: 290)
-            Rectangle().fill(Look.border).frame(width: 1)
+        NavigationSplitView {
+            Sidebar(state: state, showModels: $showModels, licenses: $licenses, renaming: $renaming, newTitle: $newTitle, writing: $writing)
+                .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 340)
+        } detail: {
             chat
         }
-        .background { SkyBackground() }
-        .foregroundStyle(Look.text)
         .tint(Look.accent)
         .sheet(isPresented: $showModels) { ModelsSheet(state: state) }
         .alert(L("お知らせ", "Notice"), isPresented: Binding(get: { state.error != nil }, set: { if !$0 { state.error = nil } })) {
@@ -34,86 +33,39 @@ struct MainView: View {
             Button(L("変える", "Rename")) { if let r = renaming { state.rename(r.id, newTitle) }; renaming = nil }
             Button(L("やめる", "Cancel"), role: .cancel) { renaming = nil }
         }
-        .onAppear { if state.models.isEmpty { showModels = true } }
-    }
-
-    // MARK: 左の欄
-
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // 保護の表示は売りの中心なので、いつも見える所に置く
-            ProtectionView(state: state, compact: true)
-            HStack(spacing: 6) {
-                Button { state.newConversation(.chat); writing = true } label: { Label(L("新しい会話", "New chat"), systemImage: "bubble.left.and.text.bubble.right") }
-                    .buttonStyle(PillButton(strong: true)).help("⌘N")
-                Button { if let u = chooseFolder() { state.newConversation(.work, workspace: u); writing = true } } label: { Label(L("作業", "Work"), systemImage: "hammer") }
-                    .buttonStyle(PillButton()).help(L("フォルダを選んで、ファイルとコマンドを使う作業を始める（⇧⌘N）", "Pick a folder and work with its files and commands (⇧⌘N)"))
-            }.disabled(state.generating)
-            TextField(L("会話を探す", "Search chats"), text: $state.query).textFieldStyle(.roundedBorder)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(state.conversations) { row($0) }
-                    if state.conversations.isEmpty {
-                        Text(state.query.isEmpty ? L("保存した会話はまだありません。", "No saved chats yet.") : L("見つかりませんでした。", "No matches."))
-                            .font(.caption).foregroundStyle(Look.soft).padding(.top, 6)
-                    }
-                }
-            }
-            Divider()
-            HStack(spacing: 6) {
-                Button { showModels = true } label: { Label(L("モデル", "Models"), systemImage: "cube.transparent") }.buttonStyle(PillButton())
-                Button { openSettings() } label: { Label(L("設定", "Settings"), systemImage: "gearshape") }.buttonStyle(PillButton()).help("⌘,")
-                Spacer()
-                Circle().fill(state.serverOn ? Look.green : Look.soft.opacity(0.4)).frame(width: 7, height: 7)
-                    .help(state.serverOn ? "API: http://127.0.0.1:\(state.port)/v1" : L("API は止まっています", "API is off"))
-            }
-            Button(L("ライセンス", "Licenses")) { licenses = true }.buttonStyle(.plain).font(.caption).foregroundStyle(Look.soft)
-        }
-        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 10)
-    }
-
-    private func row(_ h: ConversationHeader) -> some View {
-        let selected = h.id == state.current.id
-        return Button { state.open(h.id) } label: {
-            HStack(spacing: 7) {
-                Image(systemName: h.mode == .work ? "hammer" : "bubble.left").font(.caption).foregroundStyle(Look.soft).frame(width: 14)
-                Text(h.title.isEmpty ? L("（無題）", "(Untitled)") : h.title).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 0)
-            }
-            .font(.system(size: 13))
-            .padding(.horizontal, 8).padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 8).fill(selected ? Look.accent.opacity(0.18) : .clear))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(state.generating && !selected)
-        .contextMenu {
-            Button(L("名前を変える…", "Rename…")) { newTitle = h.title; renaming = h }
-            Button(L("消す", "Delete"), role: .destructive) { state.delete(h.id) }
-        }
     }
 
     // MARK: 会話
 
     private var chat: some View {
-        VStack(spacing: 0) {
-            header
-            Rectangle().fill(Look.border).frame(height: 1)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 12) {
-                        if state.current.messages.isEmpty { welcome }
-                        if let s = state.current.summary, !s.isEmpty { SummaryCard(summary: s) }
-                        ForEach(state.current.messages.filter { !$0.compacted }) { MessageView(message: $0).id($0.id) }
-                        if state.generating { StatusLine(state: state).id("status") }
-                    }.padding(.horizontal, 18).padding(.vertical, 12)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    if let s = state.current.summary, !s.isEmpty { SummaryCard(summary: s) }
+                    ForEach(state.current.messages.filter { !$0.compacted }) { MessageView(message: $0).id($0.id) }
+                    if state.generating { StatusLine(state: state).id("status") }
                 }
-                .onChange(of: state.current.messages.last?.text) { scrollDown(proxy) }
-                .onChange(of: state.current.messages.count) { scrollDown(proxy) }
+                .frame(maxWidth: 720)
+                .padding(.horizontal, 28).padding(.vertical, 24)
+                .frame(maxWidth: .infinity)
             }
-            if let a = state.approval { ApprovalCard(pending: a) { state.answer($0) }.padding(.horizontal, 14).padding(.top, 8) }
-            composer
+            .overlay { if state.current.messages.isEmpty { welcome } }
+            .onChange(of: state.current.messages.last?.text) { scrollDown(proxy) }
+            .onChange(of: state.current.messages.count) { scrollDown(proxy) }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 10) {
+                if let a = state.approval { ApprovalCard(pending: a) { state.answer($0) } }
+                composer
+            }
+            .frame(maxWidth: 760)
+            .padding(.horizontal, 20).padding(.bottom, 16).padding(.top, 6)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Look.canvas)
+        .navigationTitle(title)
+        .navigationSubtitle(subtitle)
+        .toolbar { toolbar }
         .defaultFocus($writing, true)
         .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
             for p in providers {
@@ -121,7 +73,20 @@ struct MainView: View {
             }
             return true
         }
-        .overlay { if dropping { RoundedRectangle(cornerRadius: 14).strokeBorder(Look.accent, style: StrokeStyle(lineWidth: 2, dash: [6])).padding(8).allowsHitTesting(false) } }
+        .overlay {
+            if dropping {
+                RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Look.accent.opacity(0.7), style: StrokeStyle(lineWidth: 2, dash: [7, 5]))
+                    .padding(10).allowsHitTesting(false)
+            }
+        }
+    }
+
+    private var title: String {
+        state.current.title.isEmpty ? (state.current.mode == .work ? L("新しい作業", "New Work Session") : L("新しい会話", "New Chat")) : state.current.title
+    }
+    private var subtitle: String {
+        guard state.current.mode == .work else { return "" }
+        return state.current.workspace.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? L("作業フォルダが決まっていません", "No work folder")
     }
 
     private func scrollDown(_ proxy: ScrollViewProxy) {
@@ -129,100 +94,262 @@ struct MainView: View {
         else if let id = state.current.messages.last?.id { proxy.scrollTo(id, anchor: .bottom) }
     }
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(state.current.title.isEmpty ? (state.current.mode == .work ? L("新しい作業", "New work session") : L("新しい会話", "New chat")) : state.current.title)
-                    .font(.system(size: 15, weight: .semibold, design: .rounded)).lineLimit(1)
-                if state.current.mode == .work {
-                    Button {
-                        if let u = chooseFolder() { state.setWorkspace(u) }
-                    } label: {
-                        Label(state.current.workspace.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? L("作業フォルダを選ぶ…", "Choose a work folder…"), systemImage: "folder")
-                            .font(.caption).lineLimit(1).truncationMode(.head)
-                    }.buttonStyle(.plain).foregroundStyle(Look.accentText).disabled(state.generating)
-                        .help(L("作業フォルダ。AI はこの中のファイルとコマンドだけを使えます", "The work folder. The AI can only use files and commands inside it."))
-                }
-            }
-            Spacer()
-            modelPicker
+    // MARK: 上の帯
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .navigation) { modelMenu }
+        ToolbarItemGroup(placement: .primaryAction) {
+            ContextMeter(state: state)
             let toolsOn = state.current.tools ?? state.config.agent.tools
-            Toggle(isOn: Binding(get: { toolsOn }, set: { state.current.tools = $0 })) { Image(systemName: "wrench.and.screwdriver") }
-                .toggleStyle(.button).help(L("道具を使う（ファイル・計算・カレンダーなど）", "Use tools (files, calculator, calendar…)")).disabled(state.generating)
+            Toggle(isOn: Binding(get: { toolsOn }, set: { state.current.tools = $0 })) {
+                Label(L("道具", "Tools"), systemImage: "wrench.and.screwdriver")
+            }
+            .help(L("道具を使う（ファイル・計算・カレンダーなど）", "Use tools (files, calculator, calendar…)")).disabled(state.generating)
             Menu {
                 Picker(L("許す範囲", "Approval"), selection: Binding(get: { state.current.approval ?? state.config.agent.approval }, set: { state.current.approval = $0 })) {
                     ForEach(ApprovalMode.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 if state.current.mode == .work {
                     Divider()
-                    Button(L("変更を点検してもらう", "Review changes")) { state.review() }.disabled(state.generating || state.current.workspace == nil)
+                    Button(L("作業フォルダを変える…", "Change Work Folder…")) { if let u = chooseFolder() { state.setWorkspace(u) } }.disabled(state.generating)
+                    Button(L("変更を点検してもらう", "Review Changes")) { state.review() }.disabled(state.generating || state.current.workspace == nil)
                 }
                 Divider()
-                Button(L("会話を今すぐ要約して縮める", "Summarize and shorten now")) { state.compactNow() }
+                Button(L("会話を今すぐ要約して縮める", "Summarize and Shorten Now")) { state.compactNow() }
                     .disabled(state.generating || state.current.messages.filter { !$0.compacted }.count <= 2)
-            } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize().help(L("この会話の設定", "Options for this conversation"))
-            ContextMeter(state: state)
-        }.padding(.horizontal, 18).padding(.vertical, 10)
-    }
-
-    @ViewBuilder private var modelPicker: some View {
-        let ready = state.loaded.filter { !$0.loading }
-        if ready.isEmpty {
-            Button(state.loadingName != nil ? L("読み込み中…", "Loading…") : L("モデルを選ぶ…", "Choose a model…")) { showModels = true }.buttonStyle(PillButton(strong: state.loadingName == nil))
-        } else {
-            Picker(L("モデル", "Model"), selection: Binding(get: { state.chatModel ?? "" }, set: { state.chatModel = $0 })) {
-                ForEach(ready, id: \.name) { m in Text(m.name + (m.vision ? " 🖼" : "")).tag(m.name) }
-            }.labelsHidden().frame(maxWidth: 220).disabled(state.generating)
+            } label: { Label(L("この会話の設定", "Options"), systemImage: "ellipsis.circle") }
+            .help(L("この会話の設定", "Options for this conversation"))
         }
     }
 
-    private var welcome: some View {
-        VStack(spacing: 10) {
-            Image(systemName: state.current.mode == .work ? "hammer" : "sparkles").font(.system(size: 34)).foregroundStyle(Look.accentText)
-            Text(state.chatModel == nil ? L("「モデル」からモデルを選んでください", "Choose a model under Models")
-                 : state.current.mode == .work ? L("作業の内容を書いてください", "Describe the task") : L("話しかけてみましょう", "Say something"))
-                .font(.system(size: 18, weight: .semibold, design: .rounded))
-            Text(state.current.mode == .work
-                 ? L("AI は作業フォルダの中でファイルを読み書きし、コマンドを動かせます。書き換えやコマンドの前にはたずねます。", "The AI can read and write files and run commands in the work folder. It asks before changing files or running commands.")
-                 : L("熱くなったら、AI が自分でゆっくりになります。ファイルを落として添えることもできます。", "The AI slows itself down when your Mac gets warm. Drop files here to attach them."))
-                .font(.callout).foregroundStyle(Look.soft).multilineTextAlignment(.center).frame(maxWidth: 460)
-        }.frame(maxWidth: .infinity).padding(.top, 110)
+    /// モデルを選ぶ。読み込んだものだけを並べ、管理は別の窓で行う
+    private var modelMenu: some View {
+        let ready = state.loaded.filter { !$0.loading }
+        let name = state.loadingName.map { L("\($0) を読み込み中…", "Loading \($0)…") } ?? state.chatModel ?? L("モデルを選ぶ", "Choose a Model")
+        return Menu {
+            if !ready.isEmpty {
+                Picker(L("モデル", "Model"), selection: Binding(get: { state.chatModel ?? "" }, set: { state.chatModel = $0 })) {
+                    ForEach(ready, id: \.name) { m in
+                        if m.vision { Label(m.name, systemImage: "photo") } else { Text(m.name) }
+                    }
+                }.pickerStyle(.inline)
+                Divider()
+            }
+            Button(L("モデルを管理…", "Manage Models…")) { showModels = true }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "sparkle").foregroundStyle(Look.accent)
+                Text(name).lineLimit(1)
+            }
+        }
+        .menuIndicator(.visible)
+        .fixedSize()
+        .disabled(state.generating)
+        .help(L("会話で使うモデル", "The model for this chat"))
     }
 
+    // MARK: 何もないとき
+
+    private var welcome: some View {
+        VStack(spacing: 14) {
+            StarField(count: 26).frame(width: 300, height: 90).overlay {
+                if let logo = Splash.logo {
+                    Image(nsImage: logo).renderingMode(.template).resizable().scaledToFit().frame(width: 210)
+                        .foregroundStyle(LinearGradient(colors: [Look.accent, Look.lilac], startPoint: .leading, endPoint: .trailing))
+                        .opacity(0.9)
+                }
+            }
+            .accessibilityHidden(true)
+            Text(state.chatModel == nil ? L("モデルを選ぶと始められます", "Choose a model to begin")
+                 : state.current.mode == .work ? L("このフォルダで、何をしましょう？", "What should we do in this folder?") : L("何でも話しかけてください", "How can I help?"))
+                .font(.title2.weight(.semibold))
+            Text(state.current.mode == .work
+                 ? L("ファイルを読み書きし、コマンドで確かめます。変える前にはたずねます。", "I can read and edit files and run commands. I'll ask before changing anything.")
+                 : L("Mac が熱くなったら、自分でゆっくりになります。", "I slow down by myself when your Mac gets warm."))
+                .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if state.chatModel == nil {
+                Button(L("モデルを選ぶ…", "Choose a Model…")) { showModels = true }.buttonStyle(.borderedProminent).controlSize(.large).padding(.top, 4)
+            }
+        }
+        .frame(maxWidth: 440).padding(.bottom, 80)
+    }
+
+    // MARK: 入力欄
+
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let canSend = state.chatModel != nil && !(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && state.attachments.isEmpty)
+        return VStack(alignment: .leading, spacing: 8) {
             if !state.attachments.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
                         ForEach(state.attachments) { a in
-                            HStack(spacing: 4) {
-                                Image(systemName: a.kind == .image ? "photo" : "doc.text")
+                            HStack(spacing: 5) {
+                                Image(systemName: a.kind == .image ? "photo" : "doc.text").foregroundStyle(.secondary)
                                 Text(a.name).lineLimit(1)
-                                Button { state.attachments.removeAll { $0.id == a.id } } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
-                                    .accessibilityLabel(L("外す", "Remove"))
-                            }.font(.caption).padding(.horizontal, 8).padding(.vertical, 4).background(Capsule().fill(Look.inset))
+                                Button { state.attachments.removeAll { $0.id == a.id } } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
+                                    .buttonStyle(.plain).accessibilityLabel(L("外す", "Remove"))
+                            }
+                            .font(.callout).padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(Capsule().fill(.quaternary.opacity(0.6)))
                         }
                     }
                 }
             }
-            HStack(alignment: .center, spacing: 10) {
-                Button { pickFiles() } label: { Image(systemName: "paperclip") }.buttonStyle(.plain).foregroundStyle(Look.accentText)
+            HStack(alignment: .bottom, spacing: 10) {
+                Button { pickFiles() } label: { Image(systemName: "plus").font(.system(size: 15, weight: .medium)).frame(width: 26, height: 26) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
                     .help(L("ファイルを添える（文・PDF・画像）", "Attach files (text, PDF, images)")).accessibilityLabel(L("ファイルを添える", "Attach files"))
-                TextField(state.current.mode == .work ? L("してほしい作業", "What should be done?") : L("メッセージ", "Message"), text: $draft, axis: .vertical)
-                    .textFieldStyle(.plain).lineLimit(1...8).focused($writing).onSubmit(submit)
-                if state.generating { Button(L("止める", "Stop")) { state.stop() }.buttonStyle(PillButton()).keyboardShortcut(".", modifiers: .command) }
-                else { Button(L("送る", "Send"), action: submit).buttonStyle(PillButton(strong: true)).disabled(state.chatModel == nil || (draft.isEmpty && state.attachments.isEmpty)) }
+                TextField(state.current.mode == .work ? L("してほしい作業", "Describe a task") : L("メッセージ", "Message"), text: $draft, axis: .vertical)
+                    .textFieldStyle(.plain).font(.body).lineLimit(1...10).focused($writing).onSubmit(submit)
+                    .padding(.vertical, 4)
+                if state.generating {
+                    Button { state.stop() } label: { Image(systemName: "stop.circle.fill").font(.system(size: 26)) }
+                        .buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut(".", modifiers: .command)
+                        .help(L("止める（⌘.）", "Stop (⌘.)")).accessibilityLabel(L("止める", "Stop"))
+                } else {
+                    Button(action: submit) { Image(systemName: "arrow.up.circle.fill").font(.system(size: 26)) }
+                        .buttonStyle(.plain).foregroundStyle(canSend ? Look.accent : Color.secondary.opacity(0.4))
+                        .disabled(!canSend).help(L("送る（Return）", "Send (Return)")).accessibilityLabel(L("送る", "Send"))
+                }
             }
-        }.glowCard().padding(14)
+        }
+        .padding(.leading, 10).padding(.trailing, 8).padding(.vertical, 8)
+        .background { shape.fill(Look.surface).shadow(color: .black.opacity(0.06), radius: 10, y: 3) }
+        .overlay { shape.strokeBorder(writing ? Look.accent.opacity(0.45) : Color.primary.opacity(0.1), lineWidth: writing ? 1.2 : 0.8).allowsHitTesting(false) }
+        .animation(.easeOut(duration: 0.15), value: writing)
     }
 
     private func submit() {
         guard state.chatModel != nil, !state.generating else { return }
+        guard !(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && state.attachments.isEmpty) else { return }
         state.send(draft); draft = ""
     }
     private func pickFiles() {
         let p = NSOpenPanel(); p.allowsMultipleSelection = true; p.canChooseFiles = true; p.canChooseDirectories = false
         if p.runModal() == .OK { state.attach(p.urls) }
+    }
+}
+
+// MARK: 左の欄
+
+private struct Sidebar: View {
+    @Bindable var state: AppState
+    @Binding var showModels: Bool
+    @Binding var licenses: Bool
+    @Binding var renaming: ConversationHeader?
+    @Binding var newTitle: String
+    var writing: FocusState<Bool>.Binding
+    @State private var protection = false
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        List(selection: Binding(get: { state.current.id }, set: { if let id = $0 { state.open(id) } })) {
+            ForEach(groups, id: \.0) { title, rows in
+                Section(title) {
+                    ForEach(rows) { h in
+                        Label {
+                            Text(h.title.isEmpty ? L("（無題）", "(Untitled)") : h.title).lineLimit(1)
+                        } icon: {
+                            Image(systemName: h.mode == .work ? "folder" : "bubble.left")
+                        }
+                        .tag(h.id)
+                        .contextMenu {
+                            Button(L("名前を変える…", "Rename…")) { newTitle = h.title; renaming = h }
+                            Divider()
+                            Button(L("消す", "Delete"), role: .destructive) { state.delete(h.id) }
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .disabled(state.generating)
+        .searchable(text: $state.query, placement: .sidebar, prompt: L("会話を探す", "Search"))
+        .overlay {
+            if state.conversations.isEmpty {
+                Text(state.query.isEmpty ? L("会話はまだありません", "No Chats Yet") : L("見つかりませんでした", "No Results"))
+                    .font(.callout).foregroundStyle(.tertiary)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+        .toolbar {
+            ToolbarItem {
+                Menu {
+                    Button(L("新しい会話", "New Chat")) { state.newConversation(.chat); writing.wrappedValue = true }
+                    Button(L("新しい作業…", "New Work Session…")) { if let u = chooseFolder() { state.newConversation(.work, workspace: u); writing.wrappedValue = true } }
+                } label: {
+                    Label(L("新しい会話", "New Chat"), systemImage: "square.and.pencil")
+                } primaryAction: {
+                    state.newConversation(.chat); writing.wrappedValue = true
+                }
+                .disabled(state.generating)
+                .help(L("新しい会話（⌘N）。長押しで作業も選べます", "New chat (⌘N). Hold for a work session"))
+            }
+        }
+    }
+
+    /// 今日・昨日・過去 7 日間・それ以前に分ける
+    private var groups: [(String, [ConversationHeader])] {
+        let cal = Calendar.current, now = Date()
+        let today = cal.startOfDay(for: now)
+        let yesterday = cal.date(byAdding: .day, value: -1, to: today)!, week = cal.date(byAdding: .day, value: -7, to: today)!
+        var out: [(String, [ConversationHeader])] = [
+            (L("今日", "Today"), []), (L("昨日", "Yesterday"), []), (L("過去 7 日間", "Previous 7 Days"), []), (L("それ以前", "Older"), []),
+        ]
+        for h in state.conversations {
+            let i = h.updated >= today ? 0 : h.updated >= yesterday ? 1 : h.updated >= week ? 2 : 3
+            out[i].1.append(h)
+        }
+        return out.filter { !$0.1.isEmpty }
+    }
+
+    /// 左の欄の下：保護の様子と、モデル・設定
+    private var footer: some View {
+        let d = state.decision
+        let color = d.isHalted ? Look.pink : d.duty < 0.999 ? Look.amber : Look.green
+        return VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                Button { protection.toggle() } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: d.isHalted ? "pause.circle.fill" : "shield.lefthalf.filled").foregroundStyle(color)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(d.isHalted ? L("保護のため停止中", "Paused") : d.duty < 0.999 ? L("速さ \(Int(d.duty * 100))%", "Speed \(Int(d.duty * 100))%") : L("全速", "Full Speed"))
+                                .font(.callout.weight(.medium))
+                            Text(state.reading.chipC.map { String(format: L("チップ %.0f℃", "Chip %.0f℃"), $0) } ?? L("Mac の保護", "Mac Protection"))
+                                .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $protection, arrowEdge: .top) { ProtectionView(state: state).padding(16).frame(width: 290) }
+                .help(L("Mac の保護の様子", "Mac protection status"))
+                Button { showModels = true } label: { Image(systemName: "shippingbox") }.buttonStyle(.borderless)
+                    .help(L("モデル", "Models")).accessibilityLabel(L("モデル", "Models"))
+                Button { openSettings() } label: { Image(systemName: "gearshape") }.buttonStyle(.borderless)
+                    .help(L("設定（⌘,）", "Settings (⌘,)")).accessibilityLabel(L("設定", "Settings"))
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+        }
+    }
+}
+
+/// 飾りの星。動かさない（飾りのために Mac を働かせない）
+struct StarField: View {
+    var count = 40
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        Canvas { c, size in
+            for i in 0..<count {
+                let r = 0.6 + 1.2 * pow(Star.unit(i, 3), 3)
+                c.opacity = 0.25 + 0.55 * Star.unit(i, 4)
+                c.fill(Path(ellipseIn: CGRect(x: Star.unit(i, 1) * size.width, y: Star.unit(i, 2) * size.height, width: r * 2, height: r * 2)),
+                       with: .color(scheme == .dark ? Color.white : Look.accent.opacity(0.7)))
+            }
+        }
     }
 }
 
@@ -236,24 +363,34 @@ extension ApprovalMode {
     }
 }
 
-/// 会話の長さ：最後の入力の字句数と上限
+/// 会話の長さ：小さな丸い目盛り。詳しくは押して見る
 struct ContextMeter: View {
     @Bindable var state: AppState
+    @State private var open = false
     var body: some View {
         let task: TaskKind = state.current.mode == .work ? .work : .chat
-        let limit = state.usage?.limit ?? (task == .work ? state.limits?.work : state.limits?.chat)
-        if let limit {
+        if let limit = state.usage?.limit ?? (task == .work ? state.limits?.work : state.limits?.chat) {
             let used = state.usage?.prompt ?? 0
             let ratio = min(1, Double(used) / Double(max(limit, 1)))
-            VStack(alignment: .trailing, spacing: 2) {
-                Text("\(fmt(used)) / \(fmt(limit))").font(.caption.monospacedDigit()).foregroundStyle(Look.soft)
-                Capsule().fill(Look.inset).frame(width: 70, height: 4).overlay(alignment: .leading) {
-                    Capsule().fill(ratio > 0.8 ? Look.amber : Look.accent).frame(width: 70 * ratio)
-                }
-                if let s = state.speed { Text(String(format: L("%.1f 字句/秒", "%.1f tok/s"), s)).font(.caption2.monospacedDigit()).foregroundStyle(Look.soft) }
+            Button { open.toggle() } label: {
+                ZStack {
+                    Circle().stroke(Color.primary.opacity(0.12), lineWidth: 2.5)
+                    Circle().trim(from: 0, to: max(0.02, ratio)).stroke(ratio > 0.8 ? Look.amber : Look.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }.frame(width: 15, height: 15).padding(.horizontal, 3)
             }
-            .help(L("会話の長さ（字句数）と上限。上限に近づくと、それまでの会話を要約して縮めます。", "Conversation length (tokens) and limit. Near the limit, earlier messages are summarized."))
-            .accessibilityElement(children: .combine)
+            .help(L("会話の長さ \(fmt(used)) / \(fmt(limit))", "Conversation length \(fmt(used)) / \(fmt(limit))"))
+            .accessibilityLabel(L("会話の長さ", "Conversation length")).accessibilityValue("\(fmt(used)) / \(fmt(limit))")
+            .popover(isPresented: $open, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(L("会話の長さ", "Conversation Length")).font(.headline)
+                    Gauge(value: ratio) { EmptyView() }.gaugeStyle(.linearCapacity).tint(ratio > 0.8 ? Look.amber : Look.accent)
+                    Text(L("\(fmt(used)) / \(fmt(limit)) 字句", "\(fmt(used)) / \(fmt(limit)) tokens")).font(.callout.monospacedDigit())
+                    if let s = state.speed { Text(String(format: L("最後の返事：%.1f 字句/秒", "Last reply: %.1f tok/s"), s)).font(.callout.monospacedDigit()).foregroundStyle(.secondary) }
+                    Text(L("上限に近づくと、それまでの会話を要約して縮めます。", "Near the limit, earlier messages are summarized."))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }.padding(14).frame(width: 250)
+            }
         }
     }
     private func fmt(_ n: Int) -> String { n >= 1000 ? String(format: "%.1fk", Double(n) / 1000) : "\(n)" }
@@ -264,11 +401,10 @@ struct StatusLine: View {
     var body: some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
-            Text(text).font(.caption).foregroundStyle(Look.soft).lineLimit(1).truncationMode(.middle)
+            Text(text).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             if state.decision.isHalted {
-                Text(L("・保護のため一時停止中。落ち着いたら続けます", "· Paused for protection; will continue once it settles")).font(.caption).foregroundStyle(Look.pink)
+                Label(L("保護のため一時停止中", "Paused for protection"), systemImage: "pause.circle").font(.callout).foregroundStyle(Look.pink)
             }
-            Spacer()
         }
     }
     private var text: String {
@@ -286,71 +422,93 @@ struct SummaryCard: View {
     let summary: String
     var body: some View {
         DisclosureGroup {
-            Text(summary).font(.callout).foregroundStyle(Look.soft).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            Text(summary).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
         } label: {
-            Label(L("ここより前の会話は要約しました", "Earlier messages were summarized"), systemImage: "text.append").font(.caption).foregroundStyle(Look.soft)
-        }.padding(10).background(RoundedRectangle(cornerRadius: 10).fill(Look.inset))
+            Label(L("ここより前の会話は要約しました", "Earlier messages were summarized"), systemImage: "text.append").font(.callout).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.quaternary.opacity(0.5)))
     }
 }
 
+/// 自分の発言は藤色の吹き出し、AI の返事は吹き出しなしの文章
 struct MessageView: View {
     let message: StoredMessage
     var body: some View {
         switch message.role {
-        case "user": bubble(mine: true)
+        case "user": mine
         case "tool": ToolCard(message: message)
         default:
-            if !(message.text.isEmpty && message.thinking.isEmpty && !message.toolCalls.isEmpty) { bubble(mine: false) }
+            if !(message.text.isEmpty && message.thinking.isEmpty && !message.toolCalls.isEmpty) { reply }
         }
     }
-    private func bubble(mine: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(mine ? L("あなた", "You") : "AI").font(.caption.bold()).foregroundStyle(mine ? Color.white.opacity(0.85) : Look.soft)
+
+    private var mine: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            if !message.attachments.isEmpty { attachments }
+            if !message.text.isEmpty {
+                Text(Self.markdown(message.text)).textSelection(.enabled)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Look.bubble))
+            }
+        }
+        .frame(maxWidth: 560, alignment: .trailing)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private var reply: some View {
+        VStack(alignment: .leading, spacing: 8) {
             if !message.thinking.isEmpty {
-                DisclosureGroup(L("考えた過程", "Thinking")) { Text(message.thinking).font(.callout).foregroundStyle(Look.soft).textSelection(.enabled) }
+                DisclosureGroup {
+                    Text(message.thinking).font(.callout).foregroundStyle(.secondary).textSelection(.enabled).padding(.top, 2)
+                } label: { Label(L("考えた過程", "Thinking"), systemImage: "sparkle").font(.callout).foregroundStyle(.secondary) }
             }
-            if !message.attachments.isEmpty {
-                HStack { ForEach(message.attachments) { a in Label(a.name, systemImage: a.kind == .image ? "photo" : "doc.text").font(.caption).lineLimit(1) } }
-            }
-            if message.text.isEmpty && !mine { Text("…") }
-            else if !message.text.isEmpty { Text(Self.markdown(message.text)).textSelection(.enabled) }
+            if !message.attachments.isEmpty { attachments }
+            if message.text.isEmpty { ProgressView().controlSize(.small) }
+            else { Text(Self.markdown(message.text)).textSelection(.enabled).lineSpacing(3).frame(maxWidth: .infinity, alignment: .leading) }
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
-        .foregroundStyle(mine ? Color.white : Look.text)
-        .background { shape.fill(mine ? Look.accent : Look.surface) }
-        .overlay { shape.strokeBorder(Look.border).allowsHitTesting(false) }
-        .frame(maxWidth: 620, alignment: mine ? .trailing : .leading)
-        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
     }
+
+    private var attachments: some View {
+        HStack(spacing: 6) {
+            ForEach(message.attachments) { a in
+                Label(a.name, systemImage: a.kind == .image ? "photo" : "doc.text").font(.caption).lineLimit(1)
+                    .padding(.horizontal, 8).padding(.vertical, 4).background(Capsule().fill(.quaternary.opacity(0.6)))
+            }
+        }
+    }
+
     static func markdown(_ s: String) -> AttributedString {
         (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
     }
 }
 
-/// 道具を使った記録
+/// 道具を使った記録。ふだんは小さな 1 行で、押すと中身が開く
 struct ToolCard: View {
     let message: StoredMessage
     @State private var open = false
     var body: some View {
         let use = message.toolUse
         let (icon, color): (String, Color) = switch use?.status {
-        case .done: ("checkmark.circle", Look.green)
-        case .denied: ("hand.raised", Look.amber)
-        default: ("exclamationmark.triangle", Look.pink)
+        case .done: ("checkmark.circle.fill", Look.green)
+        case .denied: ("hand.raised.fill", Look.amber)
+        default: ("exclamationmark.triangle.fill", Look.pink)
         }
-        DisclosureGroup(isExpanded: $open) {
-            VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: icon).foregroundStyle(color)
+                    Text(use?.summary ?? message.toolName ?? "tool").lineLimit(1).truncationMode(.middle)
+                    Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).rotationEffect(.degrees(open ? 90 : 0)).foregroundStyle(.tertiary)
+                }
+                .font(.callout).foregroundStyle(.secondary).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if open {
                 if let d = use?.diff, !d.isEmpty { DiffText(diff: d) }
-                ScrollView { Text(message.text).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
-                    .frame(maxHeight: 220)
-            }.padding(.top, 4)
-        } label: {
-            Label(use?.summary ?? message.toolName ?? "tool", systemImage: icon).font(.caption).foregroundStyle(color).lineLimit(1).truncationMode(.middle)
+                ScrollView { Text(message.text).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(8) }
+                    .frame(maxHeight: 220).background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quaternary.opacity(0.5)))
+            }
         }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Look.inset))
-        .frame(maxWidth: 620, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -360,11 +518,14 @@ struct DiffText: View {
         ScrollView([.vertical, .horizontal]) {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(diff.components(separatedBy: "\n").enumerated()), id: \.offset) { _, line in
+                    let add = line.hasPrefix("+") && !line.hasPrefix("+++"), del = line.hasPrefix("-") && !line.hasPrefix("---")
                     Text(line.isEmpty ? " " : line).font(.caption.monospaced())
-                        .foregroundStyle(line.hasPrefix("+") && !line.hasPrefix("+++") ? Look.green : line.hasPrefix("-") && !line.hasPrefix("---") ? Look.pink : Look.text)
+                        .foregroundStyle(add ? Look.green : del ? Look.pink : Color.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(add ? Look.green.opacity(0.1) : del ? Look.pink.opacity(0.1) : .clear)
                 }
-            }.textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-        }.frame(maxHeight: 240).padding(6).background(RoundedRectangle(cornerRadius: 8).fill(Look.surface))
+            }.textSelection(.enabled).padding(8)
+        }.frame(maxHeight: 240).background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quaternary.opacity(0.5)))
     }
 }
 
@@ -374,21 +535,32 @@ struct ApprovalCard: View {
     let answer: (ApprovalDecision) -> Void
     var body: some View {
         let r = pending.request
-        VStack(alignment: .leading, spacing: 8) {
-            Label(L("許可が必要です", "Approval needed"), systemImage: "hand.raised.fill").font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(Look.amber)
-            Text(r.summary).textSelection(.enabled)
-            Text(r.risk.explain).font(.caption).foregroundStyle(Look.soft)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "hand.raised.fill").font(.title3).foregroundStyle(Look.amber)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(r.summary).font(.body.weight(.medium)).textSelection(.enabled)
+                    Text(r.risk.explain).font(.callout).foregroundStyle(.secondary)
+                }
+            }
             if let d = r.detail, !d.isEmpty {
                 if d.hasPrefix("--- ") { DiffText(diff: d) }
-                else { ScrollView { Text(d).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 160).padding(6).background(RoundedRectangle(cornerRadius: 8).fill(Look.surface)) }
+                else {
+                    ScrollView { Text(d).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(8) }
+                        .frame(maxHeight: 160).background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.quaternary.opacity(0.5)))
+                }
             }
             HStack {
-                Button(L("断る", "Deny")) { answer(.deny) }.buttonStyle(PillButton()).keyboardShortcut(.cancelAction)
+                Button(L("断る", "Deny")) { answer(.deny) }.keyboardShortcut(.cancelAction)
                 Spacer()
-                if r.risk != .memory { Button(L("この会話では許す", "Allow for this chat")) { answer(.allowForConversation) }.buttonStyle(PillButton()) }
-                Button(L("許す", "Allow")) { answer(.allow) }.buttonStyle(PillButton(strong: true)).keyboardShortcut(.defaultAction)
-            }
-        }.glowCard(Look.amber.opacity(0.6))
+                if r.risk != .memory { Button(L("この会話では許す", "Allow for This Chat")) { answer(.allowForConversation) } }
+                Button(L("許す", "Allow")) { answer(.allow) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }.controlSize(.large)
+        }
+        .padding(14)
+        .background { shape.fill(Look.surface).shadow(color: .black.opacity(0.08), radius: 12, y: 4) }
+        .overlay { shape.strokeBorder(Look.amber.opacity(0.35)).allowsHitTesting(false) }
     }
 }
 
@@ -412,70 +584,85 @@ struct ModelsSheet: View {
     @State private var repo = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(L("モデル", "Models")).font(.system(size: 17, weight: .semibold, design: .rounded)).padding([.horizontal, .top], 20).padding(.bottom, 10)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(state.models) { row($0) }
-                        if state.models.isEmpty { Text(L("モデルがありません。下でダウンロードするか、フォルダを選んでください。", "No models yet. Download one below or choose a folder.")).font(.callout).foregroundStyle(Look.soft) }
-                        Divider()
-                        Picker(L("モデルに使うメモリ", "Memory for models"), selection: $state.config.models.memoryPercent) {
-                            ForEach(Array(stride(from: AppConfig.Models.memoryRange.lowerBound, through: AppConfig.Models.memoryRange.upperBound, by: 5)), id: \.self) { p in
-                                Text(String(format: L("%d%%（%.0f GB）", "%d%% (%.0f GB)"), p, state.memoryGB * Double(p) / 100)).tag(p)
-                            }
-                        }.help(L("読み込むモデルの合計の上限。大きくするとスワップが増えやすくなります。", "The total limit for loaded models. Higher values make swap more likely."))
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    if state.models.isEmpty {
+                        Text(L("モデルがありません。下でダウンロードするか、フォルダを選んでください。", "No models yet. Download one below or choose a folder."))
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(state.models) { row($0) }
+                } header: {
+                    Text(L("モデル", "Models"))
+                } footer: {
+                    Text(L("道具を使うには、道具呼び出しに対応したモデル（Qwen3・gpt-oss・Gemma など）を選んでください。", "To use tools, choose a model that supports tool calling (Qwen3, gpt-oss, Gemma and others)."))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Section(L("Hugging Face からダウンロード", "Download from Hugging Face")) {
+                    if let p = state.download {
                         HStack {
-                            Text(state.folder.path).font(.caption).foregroundStyle(Look.soft).lineLimit(1).truncationMode(.head)
-                            Spacer()
-                            Button(L("フォルダを選ぶ…", "Choose folder…")) { if let u = chooseFolder(L("モデルのフォルダを選んでください", "Choose the model folder")) { state.config.models.folder = u.path } }.buttonStyle(PillButton())
+                            ProgressView(value: p) { Text(state.downloadName ?? "").font(.callout) } currentValueLabel: { Text("\(Int(p * 100))%").monospacedDigit() }
+                            Button(L("中止", "Cancel")) { state.cancelDownload() }
                         }
-                    }.glowCard()
-                    VStack(alignment: .leading, spacing: 10) {
-                        Label(L("Hugging Face からダウンロード", "Download from Hugging Face"), systemImage: "arrow.down.circle").font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(Look.accentText)
-                        if let p = state.download {
-                            ProgressView(value: p) { Text("\(state.downloadName ?? "") \(Int(p * 100))%").font(.caption) }
-                            Button(L("中止", "Cancel")) { state.cancelDownload() }.buttonStyle(PillButton())
-                        } else {
-                            HStack {
-                                TextField(L("作者/モデル名（例：mlx-community/Qwen3-4B-4bit）", "author/model-name (e.g. mlx-community/Qwen3-4B-4bit)"), text: $repo).textFieldStyle(.roundedBorder)
-                                Button(L("始める", "Start")) { state.startDownload(repo); repo = "" }.buttonStyle(PillButton(strong: true)).disabled(!AppState.validRepo(repo))
-                            }
+                    } else {
+                        HStack {
+                            TextField(L("作者/モデル名", "author/model-name"), text: $repo, prompt: Text(verbatim: "mlx-community/Qwen3-4B-4bit")).labelsHidden()
+                            Button(L("ダウンロード", "Download")) { state.startDownload(repo); repo = "" }.disabled(!AppState.validRepo(repo))
                         }
-                        Text(L("利用条件はモデルごとに違います。道具を使うには、道具呼び出しに対応したモデル（Qwen3・gpt-oss・Gemma など）を選んでください。",
-                               "Each model has its own license. To use tools, choose a model that supports tool calling (Qwen3, gpt-oss, Gemma and others)."))
-                            .font(.caption).foregroundStyle(Look.soft).fixedSize(horizontal: false, vertical: true)
-                    }.glowCard()
-                }.padding(.horizontal, 20).padding(.bottom, 12)
+                    }
+                }
+                Section(L("場所とメモリ", "Location and Memory")) {
+                    LabeledContent(L("フォルダ", "Folder")) {
+                        HStack {
+                            Text((state.folder.path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.head).foregroundStyle(.secondary)
+                            Button(L("選ぶ…", "Choose…")) { if let u = chooseFolder(L("モデルのフォルダを選んでください", "Choose the model folder")) { state.config.models.folder = u.path } }
+                        }
+                    }
+                    Picker(L("モデルに使うメモリ", "Memory for models"), selection: $state.config.models.memoryPercent) {
+                        ForEach(Array(stride(from: AppConfig.Models.memoryRange.lowerBound, through: AppConfig.Models.memoryRange.upperBound, by: 5)), id: \.self) { p in
+                            Text(String(format: L("%d%%（%.0f GB）", "%d%% (%.0f GB)"), p, state.memoryGB * Double(p) / 100)).tag(p)
+                        }
+                    }.help(L("読み込むモデルの合計の上限。大きくするとスワップが増えやすくなります。", "The total limit for loaded models. Higher values make swap more likely."))
+                }
             }
-            HStack { Spacer(); Button(L("閉じる", "Done")) { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(PillButton(strong: true)) }.padding(20)
+            .formStyle(.grouped)
+            Divider()
+            HStack {
+                Text(L("利用条件はモデルごとに違います。", "Each model has its own license.")).font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(L("完了", "Done")) { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+            }.padding(16)
         }
-        .frame(width: 600, height: 620)
-        .background(Look.canvas).foregroundStyle(Look.text).tint(Look.accent)
+        .frame(width: 560, height: 600)
+        .tint(Look.accent)
     }
 
     private func row(_ m: ModelInfo) -> some View {
         let s = state.state(of: m), loading = s?.loading == true || state.loadingName == m.name
-        return HStack {
+        return HStack(spacing: 10) {
+            Circle().fill(loading ? Look.amber : s != nil ? Look.green : Color.secondary.opacity(0.25)).frame(width: 7, height: 7)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(m.name).font(.system(size: 13)).lineLimit(1).truncationMode(.middle).help(m.name)
+                Text(m.name).lineLimit(1).truncationMode(.middle).help(m.name)
                 HStack(spacing: 6) {
                     Text(String(format: "%.1f GB", m.gb))
-                    if loading { Text(L("読み込み中…", "Loading…")).foregroundStyle(Look.amber) }
-                    else if let s { Text(s.busy ? L("使用中", "In use") : L("読み込み済み", "Loaded")).foregroundStyle(Look.green); if s.vision { Image(systemName: "photo").accessibilityLabel(L("画像も読む", "Reads images")) } }
-                }.font(.caption).foregroundStyle(Look.soft)
+                    if loading { Text(L("読み込み中…", "Loading…")) }
+                    else if let s { Text(s.busy ? L("使用中", "In use") : L("読み込み済み", "Loaded")); if s.vision { Image(systemName: "photo").accessibilityLabel(L("画像も読む", "Reads images")) } }
+                }.font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Menu {
                 Picker(L("読み込み方", "Load as"), selection: Binding(get: { state.visionModes[m.name] ?? .auto }, set: { state.visionModes[m.name] = $0 })) {
                     ForEach(VisionMode.allCases) { Text($0.title).tag($0) }
                 }
-            } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel(L("モデルの設定", "Model options"))
-                .help(L("画像を読む形で読み込むか（次に読み込むときから）", "Whether to load with image support (from the next load)"))
+            } label: { Image(systemName: "ellipsis") }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel(L("モデルの設定", "Model options"))
+            .help(L("画像を読む形で読み込むか（次に読み込むときから）", "Whether to load with image support (from the next load)"))
             if loading { ProgressView().controlSize(.small) }
-            else if s != nil { Button(L("降ろす", "Unload")) { Task { await state.unload(m) } }.buttonStyle(PillButton(strong: true)) }
+            else if s != nil { Button(L("降ろす", "Unload")) { Task { await state.unload(m) } } }
             else {
-                Button(L("使う", "Use")) { Task { await state.load(m) } }.buttonStyle(PillButton()).disabled(state.loadingName != nil || !state.fits(m))
+                Button(L("使う", "Use")) { Task { await state.load(m) } }.buttonStyle(.borderedProminent)
+                    .disabled(state.loadingName != nil || !state.fits(m))
                     .help(state.fits(m) ? "" : L("モデルに使うメモリの上限より大きいです", "Larger than the memory limit for models"))
             }
         }

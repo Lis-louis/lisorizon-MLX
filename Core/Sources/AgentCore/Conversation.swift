@@ -5,7 +5,7 @@ import ServerCore
 public enum ConversationMode: String, Codable, Sendable, CaseIterable {
     /// ふだんの会話（対話と日常の処理）
     case chat
-    /// 作業モード（作業フォルダのファイルとコマンドを使う。Codex のような使い方）
+    /// 作業モード（作業フォルダのファイルとコマンドを使う）
     case work
 }
 

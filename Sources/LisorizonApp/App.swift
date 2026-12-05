@@ -52,10 +52,13 @@ import ProtectionCore
                 // メニューバーで動き続けているときも、窓を開くたびに起動画面を出す（起動し直さないため、ここで出す）
                 if Splash.logo != nil { splash = true }
             }
-            .frame(minWidth: 920, minHeight: 620)
+            // 起動画面のあいだは上の帯を隠す
+            .toolbar(splash ? .hidden : .automatic, for: .windowToolbar)
+            .frame(minWidth: 820, minHeight: 560)
             .sheet(isPresented: $licenses) { LicensesView() }
         }
-        .windowStyle(.hiddenTitleBar)
+        .windowToolbarStyle(.unified)
+        .defaultSize(width: 1080, height: 720)
         // 前に窓を閉じたまま終わっても、開いたときは窓を出す（窓を出さない起動のときだけ出さない）
         .defaultLaunchBehavior(Self.hidden ? .suppressed : .presented)
         .restorationBehavior(.disabled)
@@ -98,36 +101,33 @@ struct MenuContent: View {
     }
 }
 
+/// 保護の詳しい様子（左の欄の下から開く）
 struct ProtectionView: View {
     @Bindable var state: AppState
-    var compact = false
     var body: some View {
         let d = state.decision
         let color = d.isHalted ? Look.pink : d.duty < 0.999 ? Look.amber : Look.green
-        VStack(alignment: .leading, spacing: 9) {
-            Text(L("Mac の保護", "Mac protection")).font(.system(size: 13, weight: .semibold, design: .rounded)).foregroundStyle(Look.accentText)
+        VStack(alignment: .leading, spacing: 12) {
             Label {
-                Text(d.isHalted ? L("停止中", "Paused") : d.duty < 0.999 ? L("速さを \(Int(d.duty * 100))% に落としています", "Slowed to \(Int(d.duty * 100))%") : L("全速", "Full speed"))
-                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                Text(d.isHalted ? L("保護のため停止中", "Paused for protection") : d.duty < 0.999 ? L("速さを \(Int(d.duty * 100))% に落としています", "Slowed to \(Int(d.duty * 100))%") : L("全速で動いています", "Running at full speed"))
+                    .font(.headline)
             } icon: { Image(systemName: d.isHalted ? "pause.circle.fill" : "shield.lefthalf.filled").foregroundStyle(color) }
-            Capsule().fill(Look.inset).frame(height: 6).overlay(alignment: .leading) {
-                GeometryReader { g in Capsule().fill(color).frame(width: g.size.width * max(0, min(1, d.duty))) }
-            }.accessibilityHidden(true)
-            ForEach(d.reasons, id: \.self) { Text($0.text).font(.caption).foregroundStyle(Look.pink) }
-            HStack {
-                value(L("チップ", "Chip"), state.reading.chipC.map { String(format: "%.0f℃", $0) } ?? L("読めません", "Unavailable"))
-                Spacer()
-                value(L("スワップ", "Swap"), state.reading.swapGB.map { String(format: "%.1f GB", $0) } ?? "–")
-                Spacer()
-            }
+            Gauge(value: max(0, min(1, d.duty))) { EmptyView() }.gaugeStyle(.linearCapacity).tint(color).accessibilityHidden(true)
+            ForEach(d.reasons, id: \.self) { Text($0.text).font(.callout).foregroundStyle(Look.pink) }
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
+                GridRow {
+                    Text(L("チップ", "Chip")).foregroundStyle(.secondary)
+                    Text(state.reading.chipC.map { String(format: "%.0f℃", $0) } ?? L("読めません", "Unavailable")).monospacedDigit()
+                }
+                GridRow {
+                    Text(L("スワップ", "Swap")).foregroundStyle(.secondary)
+                    Text(state.reading.swapGB.map { String(format: "%.1f GB", $0) } ?? "–").monospacedDigit()
+                }
+            }.font(.callout)
+            Divider()
             Picker(L("強さ", "Level"), selection: $state.config.protection.level) { ForEach(ProtectionLevel.allCases, id: \.self) { Text($0.title).tag($0) } }
-            if !compact { Text(L("最低限の保護は切れません。", "Basic protection can't be turned off.")).font(.caption).foregroundStyle(Look.soft) }
-        }.glowCard(color.opacity(0.55))
-    }
-    private func value(_ name: String, _ v: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(name).font(.caption).foregroundStyle(Look.soft)
-            Text(v).font(.system(size: 17, weight: .semibold, design: .rounded).monospacedDigit())
+            Text(L("熱くなると AI を遅くし、熱すぎるときは止めます。最低限の保護は切れません。", "The AI slows down when your Mac gets hot, and pauses when it's too hot. Basic protection can't be turned off."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
