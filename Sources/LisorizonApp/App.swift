@@ -1,12 +1,14 @@
 import AgentCore
 import AppKit
 import SwiftUI
+import UserNotifications
 import LisorizonEngine
 import ProtectionCore
 
-@MainActor final class Delegate: NSObject, NSApplicationDelegate {
+@MainActor final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     var state: AppState?
     func applicationDidFinishLaunching(_ n: Notification) {
+        UNUserNotificationCenter.current().delegate = self
         let hidden = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)["hidden"] as? String == "YES"
         // ログイン時など（-hidden YES）：窓を出さず、メニューバーだけで動く
         if hidden { NSApp.setActivationPolicy(.accessory) } else { NSApp.setActivationPolicy(.regular); NSApp.activate() }
@@ -19,6 +21,13 @@ import ProtectionCore
             }
         }
     }
+    /// 新しい版の通知を押したら、リリースのページを開く
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        guard let link = response.notification.request.content.userInfo["url"] as? String, link.hasPrefix(Updates.pages), let url = URL(string: link) else { return }
+        await MainActor.run { _ = NSWorkspace.shared.open(url) }
+    }
+    /// アプリを前に出しているときも通知を出す
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .list, .sound] }
     var keepsRunning: Bool { state.map { $0.config.general.keepRunning || $0.hidden } ?? false }
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { !keepsRunning }
     func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
@@ -63,7 +72,10 @@ import ProtectionCore
         .defaultLaunchBehavior(Self.hidden ? .suppressed : .presented)
         .restorationBehavior(.disabled)
         .commands {
-            CommandGroup(after: .appInfo) { Button(L("ライセンス…", "Licenses…")) { licenses = true } }
+            CommandGroup(after: .appInfo) {
+                Button(L("アップデートを確かめる…", "Check for Updates…")) { Task { await state.checkForUpdates(manual: true) } }.disabled(state.checkingUpdate)
+                Button(L("ライセンス…", "Licenses…")) { licenses = true }
+            }
             CommandGroup(replacing: .newItem) {
                 Button(L("新しい会話", "New Chat")) { state.newConversation(.chat) }.keyboardShortcut("n").disabled(state.generating)
                 Button(L("新しい作業…", "New Work Session…")) { if let u = chooseFolder() { state.newConversation(.work, workspace: u) } }
@@ -92,6 +104,10 @@ struct MenuContent: View {
         Text(state.serverOn ? "API: http://127.0.0.1:\(state.port)/v1" : L("API は止まっています", "API is off"))
         let ready = state.loaded.filter { !$0.loading }
         Text(ready.isEmpty ? L("読み込んだモデルはありません", "No models loaded") : ready.map(\.name).joined(separator: ", "))
+        if let u = state.update {
+            Divider()
+            Button(L("新しい版 \(u.version) を入手…", "Get Version \(u.version)…")) { state.openRelease(u) }
+        }
         Divider()
         Button(L("lisorizon-MLX を開く", "Open lisorizon-MLX")) { NSApp.setActivationPolicy(.regular); openWindow(id: "main"); NSApp.activate() }
         Toggle(L("ほかのアプリから使う（API）", "Allow other apps (API)"), isOn: Binding(get: { state.serverOn }, set: { on in Task { await state.toggleServer(on) } }))

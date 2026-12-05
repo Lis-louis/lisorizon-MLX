@@ -309,6 +309,18 @@ private struct Sidebar: View {
         let d = state.decision
         let color = d.isHalted ? Look.pink : d.duty < 0.999 ? Look.amber : Look.green
         return VStack(spacing: 0) {
+            if let u = state.update {
+                Button { state.openRelease(u) } label: {
+                    Label(L("新しい版 \(u.version) を入手", "Get Version \(u.version)"), systemImage: "arrow.down.circle.fill")
+                        .font(.callout.weight(.medium)).frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10).padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Look.accent.opacity(0.12)))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundStyle(Look.accent)
+                .padding(.horizontal, 10).padding(.bottom, 8)
+                .help(L("ダウンロードのページを開きます", "Opens the download page"))
+            }
             Divider()
             HStack(spacing: 8) {
                 Button { protection.toggle() } label: {

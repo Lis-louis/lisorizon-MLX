@@ -332,3 +332,28 @@ final class FakeHost: AgentHost, @unchecked Sendable {
         #expect(host.asked.count == 1 && mem.items.map(\.text) == ["誕生日は5月"])
     }
 }
+
+@Suite struct UpdateTests {
+    @Test func comparesVersions() {
+        #expect(Updates.isNewer("0.5.1", than: "0.5.0"))
+        #expect(Updates.isNewer("v0.10.0", than: "0.9.9"))
+        #expect(Updates.isNewer("1.0", than: "0.9.9"))
+        #expect(!Updates.isNewer("0.5", than: "0.5.0"))
+        #expect(!Updates.isNewer("0.4.9", than: "0.5.0"))
+        #expect(!Updates.isNewer("0.6.0", than: "dev"))
+        #expect(!Updates.isNewer("junk", than: "0.5.0"))
+        #expect(Updates.numbers("v0.6.0-beta") == [0, 6, 0])
+    }
+    @Test func readsOnlyPublishedReleasesOfThisRepository() {
+        func json(_ tag: String, url: String = "https://github.com/Lis-louis/lisorizon-MLX/releases/tag/v0.6.0", draft: Bool = false, pre: Bool = false) -> Data {
+            try! JSONSerialization.data(withJSONObject: ["tag_name": tag, "html_url": url, "name": "", "draft": draft, "prerelease": pre])
+        }
+        let r = Updates.parse(json("v0.6.0"))
+        #expect(r?.version == "0.6.0" && r?.name == "lisorizon-MLX 0.6.0")
+        #expect(Updates.parse(json("v0.6.0", draft: true)) == nil)
+        #expect(Updates.parse(json("v0.6.0", pre: true)) == nil)
+        #expect(Updates.parse(json("v0.6.0", url: "https://example.com/evil")) == nil)
+        #expect(Updates.parse(json("nightly")) == nil)
+        #expect(Updates.parse(Data("not json".utf8)) == nil)
+    }
+}
