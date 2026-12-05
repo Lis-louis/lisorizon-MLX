@@ -20,7 +20,12 @@
 - **Protection first**: slows the AI as the chip heats up, and pauses it if the chip gets too hot.
 - **More than heat**: also pauses for high swap use, critically low memory, or low battery.
 - **Always on**: choose from three protection levels. Basic protection can't be turned off.
-- **Chat**: talk to an AI that runs on your Mac.
+- **Chat**: talk to an AI that runs on your Mac. Chats are saved, searchable, and can be resumed.
+- **Agent**: the AI uses tools to help with everyday tasks: calculations, organizing files, Calendar and Reminders, and web search. It always asks before changing things.
+- **Work mode**: pick a folder and the AI reads and edits its files and runs commands (like Codex). Commands run in a macOS sandbox.
+- **Conversation length that fits your memory**: the limit comes from your memory and the model, and grows for work. Near the limit, earlier messages are summarized.
+- **CLI**: use `lisorizon` in Terminal to chat, work, and manage models. It goes through the app's API, so protection still applies.
+- **Settings**: open with ⌘,. Everything starts at the recommended values, with **Restore recommended** for each section. The app and the CLI share the same settings.
 - **Models**: download from Hugging Face, or choose a folder you already have.
 - **Works with other apps**: an OpenAI-compatible API, available only on this Mac.
 - **Many apps, many models**: loads the model an app asks for and swaps models within a memory limit. Requests that arrive together are handled in turn.
@@ -51,7 +56,7 @@ To uninstall, quit the app and move it to the Trash. Models you downloaded stay 
 
 ## Usage
 
-1. Click **Download a model…** and enter a name such as `mlx-community/SmolLM-135M-Instruct-4bit`.
+1. Click **Models** at the bottom left, enter a name such as `mlx-community/Qwen3-4B-4bit`, and click **Start**.
    If you already have models, click **Choose folder…**.
 2. Click **Use** next to a model.
 3. Type a message and click **Send**.
@@ -61,6 +66,77 @@ Within that limit you can load several models at once. Choose the chat model at 
 Click **Unload** to free the memory a model uses.
 
 Use the **…** menu next to a model to choose whether it reads images (**Automatic** by default: yes if the model has an image part).
+
+### Chats
+
+- Chats are saved automatically and listed on the left. Right-click to rename or delete. Search with the field above.
+- Attach text, PDF and image files with the paperclip button, or drop them on the chat.
+- The meter at the top right shows the conversation length (tokens) and the limit.
+
+### Agent (tools)
+
+With a model that supports tool calling (Qwen3, gpt-oss, Gemma and others), the AI can use tools.
+
+| Tool | What it does | Before use |
+|---|---|---|
+| Time, calculator | Today's date, exact math | Doesn't ask |
+| Files | List, read, search, write, edit, move, make folders | Reading doesn't ask; changes ask |
+| Calendar, Reminders | Read and add events and reminders | Asks (and macOS asks for access the first time) |
+| Clipboard | Read and copy | Asks |
+| Web | Search and read pages (off by default) | Turning it on counts as permission |
+| Remember | Save something about you for future chats | Always asks |
+| MCP | External tools you add in Settings | Asks unless the tool is marked read-only |
+
+- In everyday chats, the AI can read and change files only inside the folders you add in **Settings → Agent**.
+- Choose what runs without asking: **Always ask (recommended)**, **Auto-edit files**, or **Full auto**. You can also change it per chat.
+- Each tool use is recorded in the chat, including the diff of any file change.
+
+### Work mode
+
+Click **Work** and pick a folder to give the AI tasks in that folder (like Codex).
+
+- The AI reads files in the folder, edits them, and runs commands to check its work.
+- Commands run in a macOS sandbox. They can write only to the work folder and temporary folders, and can't use the network by default.
+- If the folder has an `AGENTS.md`, the AI follows its instructions.
+- Choose **Review changes** from the **…** menu to have the uncommitted changes (git diff) reviewed.
+
+### Conversation length limit
+
+- **Automatic (recommended)**: set from the model's shape and the memory left. Chats use up to 32k tokens; work mode and requests from other apps use as much as memory allows.
+- **Set it myself**: choose a number in **Settings → Chat**. It never goes over the memory-based limit.
+- Near the limit, earlier messages are summarized (you can also do this now from the **…** menu).
+- Protection still applies to long chats: the AI slows down or pauses if heat or swap rises.
+
+### Settings
+
+Open with ⌘,. Sections: General, Protection, Models, Chat, Agent, Web, API and CLI. Everything starts at the recommended values.
+Settings are saved in `~/Library/Application Support/lisorizon-MLX/config.json` and shared by the app and the CLI.
+
+- **Chat**: length limit, reply length, temperature, custom instructions, memory (view and delete items), saving chats
+- **Agent**: tools on or off, approval, each tool on or off, allowed folders, network and time limit for commands, MCP
+- **Web**: web search on or off (off by default); DuckDuckGo, Brave Search API or SearXNG
+
+## CLI
+
+In **Settings → CLI**, click **Install the lisorizon command** to use `lisorizon` in Terminal (a link is placed in `/usr/local/bin`).
+The AI runs through the app's API, so protection, memory limits and queueing all apply. If the app isn't running, it starts without a window.
+
+```sh
+lisorizon                              # chat in the terminal
+lisorizon "Plan my day"                # ask once
+lisorizon agent                        # work in the current folder (like Codex)
+lisorizon exec --work "Fix the tests"  # run one task
+git diff | lisorizon "Explain this change"
+lisorizon resume                       # list saved chats (lisorizon resume <id> to continue)
+lisorizon models                       # list models (also pull, load, unload)
+lisorizon status                       # protection and model status
+lisorizon config set chat.temperature 0.5
+lisorizon help                         # all commands
+```
+
+- In a chat, use `/help`, `/model`, `/approval`, `/review`, `/compact`, `/attach` and more. Ctrl-C stops a reply.
+- Use `--approval ask|auto-edit|full-auto` for approval, `-m` for the model, and `-p` for a settings profile (`profiles` in the config).
+- Without a terminal (for example in a pipe), actions that need approval are denied.
 
 ## Protection
 
@@ -100,6 +176,7 @@ http://127.0.0.1:8081/v1
 | `GET /api/v1/status` | Protection state, each model's state, and how many requests are waiting |
 | `POST /api/v1/models/load` | Loads a model (`{"model": "name"}`) |
 | `POST /api/v1/models/unload` | Unloads a model (all models if `model` is left out) |
+| `POST /api/v1/models/pull` | Downloads a model from Hugging Face (`{"model": "author/name"}`; progress is in `download` in the status) |
 
 ```sh
 curl http://127.0.0.1:8081/v1/chat/completions \
@@ -114,11 +191,13 @@ curl http://127.0.0.1:8081/v1/chat/completions \
 - **Tool calls**: `tools` and `tool_choice` (`auto` or `none`) work. `tool_calls` in replies and `role: "tool"` results use the OpenAI format.
 - **Images**: put a data URL in `image_url` (base64 PNG, JPEG, WebP or GIF, up to 20 MB each). Files on this Mac and web images are not read. Only models loaded with image support can read them.
 - **Thinking**: `reasoning_effort` (`low`, `medium`, `high`) and `chat_template_kwargs` (for example `{"enable_thinking": false}`) are passed to the model's template. When streaming, thinking is sent as `reasoning_content`.
-- **Port**: change it in **API settings…**.
+- **Conversation length**: the limit comes from the model and memory (`context` in the status). Over the limit, a 400 with `code` `context_length_exceeded` is returned.
+  Add `"lisorizon_task": "chat"` to use the smaller chat limit.
+- **Port**: change it in **Settings → API**.
 
 ### Per-app keys
 
-In **API settings…** you can create a key for each app. A key is shown only once (the app stores only its SHA-256).
+In **Settings → API** you can create a key for each app. A key is shown only once (the app stores only its SHA-256).
 
 ```sh
 curl http://127.0.0.1:8081/v1/chat/completions -H 'Authorization: Bearer lsk-…' …
@@ -140,7 +219,9 @@ curl http://127.0.0.1:8081/v1/chat/completions -H 'Authorization: Bearer lsk-…
 - The app aims to reduce heat and SSD wear. It can't guarantee that your Mac won't fail.
 - Chip temperature is read in a way Apple has not made public. If that fails, the app uses the heat level reported by macOS and never runs at full speed.
 - Swap is measured for the whole Mac, so other apps can keep the AI paused.
-- The limits are 16,384 tokens for input, 8,192 tokens for a reply, and 32 MB for a request body.
+- Replies are limited to 8,192 tokens and request bodies to 32 MB. The input limit comes from the model and memory.
+- Work-mode commands run in a sandbox but can still read much of your Mac. MCP programs run without a sandbox; use only ones you trust.
+- With web search on, search words and page addresses are sent outside your Mac.
 - Downloads may use a Hugging Face token saved on your Mac.
 
 ## Build
@@ -160,9 +241,10 @@ After making the app, `scripts/package.sh` creates the ZIP in `build/dist`.
 ## Project structure
 
 ```
-Core/                     protection rules, sensors, API parsing, and tests
+Core/                     protection rules, sensors, API parsing, settings, chats and the agent (AgentCore), and tests
 Sources/LisorizonEngine/  runs the AI and the API server
 Sources/LisorizonApp/     the app's screens
+Sources/lisorizon/        the CLI (lisorizon command)
 Sources/lisorizon-bench/  measuring tool
 scripts/                  build and packaging scripts
 Assets/                   icon and lisorizon logo
