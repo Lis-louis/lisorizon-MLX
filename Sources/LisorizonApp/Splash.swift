@@ -1,13 +1,16 @@
 import AppKit
 import SwiftUI
 
-/// 起動画面。約 3 秒。クリックか Esc で飛ばせる。ロゴがなければ出さない。
+/// 起動画面。約 3 秒たつと、少しずつ消えていく。クリックか Esc で早く消せる。ロゴがなければ出さない。
+/// 消える動きはこの画面が自分で行い、消え終わってから done を呼ぶ（呼ぶ側は動きをつけずに取り除く）
 struct Splash: View {
     static let logo: NSImage? = Bundle.main.url(forResource: "lisorizon_logo", withExtension: "png").flatMap { NSImage(contentsOf: $0) }
     let logo: NSImage
     let done: () -> Void
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var start = Date()
+    /// 消えはじめた
+    @State private var out = false
     private let pale = Color(red: 0.8, green: 0.89, blue: 1), blue = Color(red: 0.42, green: 0.66, blue: 1)
 
     private func ramp(_ t: Double, _ from: Double, _ length: Double) -> Double {
@@ -15,6 +18,14 @@ struct Splash: View {
         return x * x * (3 - 2 * x)
     }
     private var length: Double { still ? 1.2 : 3.0 }
+
+    /// 少しずつ消して、消え終わったら done
+    private func leave(_ seconds: Double) {
+        guard !out else { return }
+        let d = still ? min(seconds, 0.4) : seconds
+        withAnimation(.easeInOut(duration: d)) { out = true }
+        Task { try? await Task.sleep(for: .seconds(d)); done() }
+    }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30)) { clock in
@@ -37,6 +48,7 @@ struct Splash: View {
                         .frame(width: width * 1.12, height: width * 0.42).rotationEffect(.degrees(-9)).shadow(color: blue, radius: 6).position(mid)
                     Image(nsImage: logo).resizable().scaledToFit().frame(width: width)
                         .shadow(color: blue.opacity(0.7), radius: 22)
+                        .scaleEffect(out && !still ? 1.06 : 1).blur(radius: out && !still ? 8 : 0)
                         .scaleEffect(0.93 + 0.07 * ramp(t, 0.6, 1.1)).blur(radius: 10 * (1 - ramp(t, 0.6, 0.9))).opacity(ramp(t, 0.6, 0.8)).position(mid)
                     VStack(spacing: 6) {
                         Text(verbatim: "lisorizon-MLX").font(.system(size: 17, weight: .semibold, design: .rounded))
@@ -46,14 +58,16 @@ struct Splash: View {
             }
         }
         .ignoresSafeArea()
+        .opacity(out ? 0 : 1)
         .contentShape(Rectangle())
-        .onTapGesture(perform: done)
-        .onExitCommand(perform: done)
+        .allowsHitTesting(!out)
+        .onTapGesture { leave(0.5) }
+        .onExitCommand { leave(0.5) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("lisorizon-MLX")
         .accessibilityHint(L("クリックで飛ばします", "Click to skip"))
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { done() }
-        .task { try? await Task.sleep(for: .seconds(length)); if !Task.isCancelled { done() } }
+        .accessibilityAction { leave(0.5) }
+        .task { try? await Task.sleep(for: .seconds(length)); if !Task.isCancelled { leave(1.1) } }
     }
 }

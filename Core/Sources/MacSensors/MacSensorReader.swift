@@ -35,8 +35,26 @@ public final class MacSensorReader: @unchecked Sendable {
         @unknown default: .serious
         }
         let power = Self.power()
+        let vm = Self.memory()
         return Reading(chipC: chip.hottest(), thermal: thermal, memory: lock.withLock { memory },
-                       swapGB: Self.swapGB(), onBattery: power.onBattery, batteryPercent: power.percent)
+                       swapGB: Self.swapGB(), onBattery: power.onBattery, batteryPercent: power.percent,
+                       availableGB: vm?.availableGB, swappedOutGB: vm?.swappedOutGB)
+    }
+
+    /// メモリの空きと、スワップへ書き出した合計。
+    /// 空き = 全体 −（アプリのメモリ + 固定のメモリ + 圧縮したメモリ）。アクティビティモニタと同じ数え方
+    public static func memory() -> (availableGB: Double, swappedOutGB: Double)? {
+        var stats = vm_statistics64()
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &stats) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count) }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        let page = Double(getpagesize()), gb = 1_073_741_824.0
+        let total = Double(ProcessInfo.processInfo.physicalMemory)
+        let app = Double(stats.internal_page_count) - Double(stats.purgeable_count)
+        let used = (max(0, app) + Double(stats.wire_count) + Double(stats.compressor_page_count)) * page
+        return (max(0, total - used) / gb, Double(stats.swapouts) * page / gb)
     }
 
     static func swapGB() -> Double? {

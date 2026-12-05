@@ -86,3 +86,58 @@ import Testing
         #expect(abs(Pacing.rest(work: 100, duty: 0.1) - 900) < 1e-6)     // 長い計算のあとも十分休む
     }
 }
+
+@Suite struct MemoryGuardTests {
+    let idle = MemoryGuard.Model(name: "a", busy: false, idleSeconds: 0)
+    @Test func nothingLoadedDoesNothing() {
+        var g = MemoryGuard(idleSeconds: 600)
+        #expect(g.check(Reading(memory: .critical), models: [], now: 0) == nil)
+    }
+    @Test func unloadsAfterIdleTime() {
+        var g = MemoryGuard(idleSeconds: 600)
+        #expect(g.check(Reading(swapGB: 0), models: [.init(name: "a", busy: false, idleSeconds: 599)], now: 0) == nil)
+        #expect(g.check(Reading(swapGB: 0), models: [.init(name: "a", busy: false, idleSeconds: 600)], now: 1) == .unload(["a"], .idle))
+        #expect(g.check(Reading(swapGB: 0), models: [.init(name: "a", busy: true, idleSeconds: 900)], now: 2) == nil)
+    }
+    @Test func criticalPressureUnloadsEverything() {
+        var g = MemoryGuard(idleSeconds: 600)
+        #expect(g.check(Reading(memory: .critical), models: [.init(name: "a", busy: true, idleSeconds: 0)], now: 0) == .unloadAll(.pressure))
+    }
+    @Test func warningUnloadsUnusedModelsAtOnce() {
+        var g = MemoryGuard(idleSeconds: 600)
+        let models = [idle, .init(name: "b", busy: true, idleSeconds: 0)]
+        #expect(g.check(Reading(memory: .warning), models: models, now: 0) == .unload(["a"], .pressure))
+    }
+    @Test func swappingOutIsNoticed() {
+        var g = MemoryGuard(idleSeconds: 600)
+        #expect(g.check(Reading(swapGB: 1, swappedOutGB: 5.0), models: [idle], now: 0) == nil)
+        #expect(g.check(Reading(swapGB: 1, swappedOutGB: 5.02), models: [idle], now: 1) == nil)
+        #expect(g.check(Reading(swapGB: 1, swappedOutGB: 5.2), models: [idle], now: 2) == .unload(["a"], .swapping))
+    }
+    @Test func oldSwapOutsDoNotCount() {
+        var g = MemoryGuard(idleSeconds: 600)
+        _ = g.check(Reading(swapGB: 1, swappedOutGB: 5.0), models: [idle], now: 0)
+        #expect(g.check(Reading(swapGB: 1, swappedOutGB: 5.5), models: [idle], now: 30) == nil)
+        #expect(g.check(Reading(swapGB: 1, swappedOutGB: 5.5), models: [idle], now: 31) == nil)
+    }
+    @Test func busyModelGetsAGracePeriod() {
+        var g = MemoryGuard(idleSeconds: 600)
+        let busy = [MemoryGuard.Model(name: "a", busy: true, idleSeconds: 0)]
+        #expect(g.check(Reading(memory: .warning), models: busy, now: 0) == nil)
+        #expect(g.check(Reading(memory: .warning), models: busy, now: 10) == nil)
+        #expect(g.check(Reading(memory: .warning), models: busy, now: 15) == .unloadAll(.pressure))
+        // 落ち着けば数え直す
+        #expect(g.check(Reading(), models: busy, now: 16) == nil)
+        #expect(g.check(Reading(memory: .warning), models: busy, now: 17) == nil)
+    }
+    @Test func swapGrowthSinceLoadingUnloads() {
+        var g = MemoryGuard(idleSeconds: 600)
+        let busy = [MemoryGuard.Model(name: "a", busy: true, idleSeconds: 0)]
+        #expect(g.check(Reading(swapGB: 3.0), models: busy, now: 0) == nil)
+        #expect(g.check(Reading(swapGB: 3.8), models: busy, now: 1) == nil)
+        #expect(g.check(Reading(swapGB: 4.0), models: busy, now: 2) == .unloadAll(.swapGrew))
+        // 前からあったスワップは数えない
+        #expect(g.check(Reading(swapGB: 4.0), models: [], now: 3) == nil)
+        #expect(g.check(Reading(swapGB: 4.0), models: busy, now: 4) == nil)
+    }
+}

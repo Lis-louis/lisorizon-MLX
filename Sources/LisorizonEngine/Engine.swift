@@ -75,7 +75,9 @@ public final class Engine: Sendable {
     private let container: ModelContainer
     private let turn: PriorityGate
     private let jobs = Jobs()
-    /// 長すぎる会話はメモリを使い切るので断る（字句数）
+    /// 会話の記憶の大きさを決めるモデルの形（読めなければ nil）
+    public let shape: ModelShape?
+    /// 上限を決めていない頼みの、入力の長さの上限（字句数）
     public static let maxPrompt = 16_384
     public static let maxOutput = 8_192
 
@@ -86,6 +88,7 @@ public final class Engine: Sendable {
         _ = conventionsRegistered
         self.name = name
         self.turn = gate
+        self.shape = ModelShape(directory: directory)
         let wantVision = vision ?? Self.looksVisual(directory)
         var loaded: (ModelContainer, Bool)?
         if wantVision {
@@ -121,14 +124,15 @@ public final class Engine: Sendable {
 
     public static func releaseMemory() { Memory.clearCache() }
 
-    public func generate(_ request: ChatRequest, pacer: any Pacer, priority: Priority = .normal) -> AsyncThrowingStream<GenerationEvent, Error> {
+    /// - owner: 頼んだアプリ。同じ優先度ではアプリごとにかわりばんこにする
+    public func generate(_ request: ChatRequest, pacer: any Pacer, priority: Priority = .normal, owner: String = "") -> AsyncThrowingStream<GenerationEvent, Error> {
         AsyncThrowingStream { continuation in
             let id = UUID()
             guard self.jobs.reserve(id) else { continuation.finish(throwing: CancellationError()); return }
             let task = Task {
                 defer { self.jobs.remove(id) }
                 do {
-                    try await self.turn.enter(priority)
+                    try await self.turn.enter(priority, owner: owner)
                     do { try await self.run(request, pacer: pacer) { continuation.yield($0) } }
                     catch { await self.turn.leave(); throw error }
                     await self.turn.leave()
@@ -187,7 +191,10 @@ public final class Engine: Sendable {
         guard !jobs.isClosed else { throw CancellationError() }
         let input = try await container.prepare(input: try self.input(request))
         let promptCount = input.text.tokens.size
-        guard promptCount <= Self.maxPrompt else { throw APIError(400, "the conversation is too long (\(promptCount) tokens; limit \(Self.maxPrompt))") }
+        let limit = request.contextLimit ?? Self.maxPrompt
+        guard promptCount <= limit else {
+            throw APIError(400, "the conversation is too long (\(promptCount) tokens; limit \(limit))", code: APIError.contextLengthExceeded)
+        }
         let config = await container.configuration
         let lastChunk = LapTimer()
         // 長い入力も小さく区切り、区切りごとに GPU を待って休む

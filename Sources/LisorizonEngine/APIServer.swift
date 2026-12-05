@@ -13,9 +13,19 @@ public struct ServerContext: Sendable {
     /// Mac の保護の様子（status で返す）
     public var protection: @Sendable () -> JSON
     public var version: String
+    /// 保護のため止まっているなら、その理由と、何秒後に試してよいか（新しい頼みはすぐ断り、待たせない）
+    public var paused: @Sendable () -> (reason: String, retryAfter: Int)?
+    /// Hugging Face からモデルを取り始める（"作者/名前"）
+    public var pull: @Sendable (String) async throws -> Void
+    /// 取得の様子（status で返す。無ければ null）
+    public var download: @Sendable () -> JSON
     public init(pool: ModelPool, pacer: @escaping @Sendable () -> any Pacer, access: @escaping @Sendable () -> (keys: [APIKey], required: Bool, autoLoad: Bool),
-                protection: @escaping @Sendable () -> JSON, version: String) {
-        self.pool = pool; self.pacer = pacer; self.access = access; self.protection = protection; self.version = version
+                protection: @escaping @Sendable () -> JSON, version: String,
+                paused: @escaping @Sendable () -> (reason: String, retryAfter: Int)? = { nil },
+                pull: @escaping @Sendable (String) async throws -> Void = { _ in throw APIError(404, "not supported") },
+                download: @escaping @Sendable () -> JSON = { .null }) {
+        self.pool = pool; self.pacer = pacer; self.access = access; self.protection = protection; self.version = version; self.paused = paused
+        self.pull = pull; self.download = download
     }
 }
 
@@ -29,6 +39,8 @@ public final class APIServer: @unchecked Sendable {
     private static let maxConnections = 32
     /// 画像つきの頼みのため、本文は大きめに受ける
     private static let maxBody = 32 * 1024 * 1024
+    /// 同時に受ける頼みの数（アプリごと・全体）
+    private let admission = Admission(perCaller: 4, total: 16)
 
     public init(port: UInt16, context: ServerContext) { self.port = port; self.context = context }
 
@@ -111,27 +123,45 @@ public final class APIServer: @unchecked Sendable {
             switch (r.method, r.path) {
             case ("GET", "/v1/models"):
                 let loaded = Set(await pool.loaded.filter { !$0.loading }.map(\.name))
-                let list = access.autoLoad ? await pool.models.map { ($0.name, loaded.contains($0.name)) } : loaded.sorted().map { ($0, true) }
-                await s.reply(200, OpenAIJSON.models(list))
+                let autoLoad = caller.autoLoad ?? access.autoLoad
+                let list = autoLoad ? await pool.models.map { ($0.name, loaded.contains($0.name)) } : loaded.sorted().map { ($0, true) }
+                await s.reply(200, OpenAIJSON.models(list.filter { caller.may(use: $0.0) }))
             case ("POST", "/v1/chat/completions"):
-                let chat = try ChatRequest(json: r.body)
-                let lease = try await pool.lease(chat.model, autoLoad: access.autoLoad)
-                do { try await complete(chat, lease.engine, caller.priority, s) } catch { await pool.release(lease); throw error }
+                var chat = try ChatRequest(json: r.body)
+                if let p = context.paused() { throw APIError(503, p.reason, code: APIError.protectionPaused, retryAfter: p.retryAfter) }
+                if let m = chat.model, !caller.may(use: m) { throw APIError(403, "this API key cannot use the model '\(m)'") }
+                if let cap = caller.maxTokens { chat.maxTokens = min(chat.maxTokens ?? cap, cap) }
+                try admission.enter(caller.owner)
+                defer { admission.leave(caller.owner) }
+                let lease = try await pool.lease(chat.model, autoLoad: caller.autoLoad ?? access.autoLoad, fromApp: true)
+                do {
+                    // 名前を書かずに頼んだときも、使ってよいモデルか確かめる
+                    if !caller.may(use: lease.engine.name) { throw APIError(403, "this API key cannot use the model '\(lease.engine.name)'") }
+                    chat.contextLimit = await pool.contextLimit(lease.engine.name, task: chat.task)
+                    try await complete(chat, lease.engine, caller.priority, caller.owner, s)
+                } catch { await pool.release(lease); throw error }
                 await pool.release(lease)
             case ("GET", "/api/v1/status"):
                 await s.reply(200, OpenAIJSON.data(await status().any as? [String: Any] ?? [:]))
             case ("POST", "/api/v1/models/load"):
                 guard caller.canManage else { throw APIError(403, "this API key cannot load or unload models") }
                 guard let name = try ManageRequest(json: r.body).model else { throw APIError(400, "model is required") }
-                try await pool.load(name)
+                guard caller.may(use: name) else { throw APIError(403, "this API key cannot use the model '\(name)'") }
+                if let p = context.paused() { throw APIError(503, p.reason, code: APIError.protectionPaused, retryAfter: p.retryAfter) }
+                try await pool.load(name, fromApp: true)
                 await s.reply(200, OpenAIJSON.data(await status().any as? [String: Any] ?? [:]))
+            case ("POST", "/api/v1/models/pull"):
+                guard caller.canManage else { throw APIError(403, "this API key cannot download models") }
+                guard let name = try ManageRequest(json: r.body).model else { throw APIError(400, "model is required (author/name)") }
+                try await context.pull(name)
+                await s.reply(200, OpenAIJSON.data(["started": true, "model": name]))
             case ("POST", "/api/v1/models/unload"):
                 guard caller.canManage else { throw APIError(403, "this API key cannot load or unload models") }
                 if let name = try ManageRequest(json: r.body).model { await pool.unload(name) } else { await pool.unloadAll() }
                 await s.reply(200, OpenAIJSON.data(await status().any as? [String: Any] ?? [:]))
             default: throw APIError(404, "not found")
             }
-        } catch let e as APIError { await s.reply(e.status, OpenAIJSON.error(e)) }
+        } catch let e as APIError { await s.reply(e.status, OpenAIJSON.error(e), retryAfter: e.retryAfter) }
         catch is CancellationError { s.connection.cancel() }
         catch { await s.reply(500, OpenAIJSON.error(APIError(500, "generation failed"))) }
     }
@@ -144,20 +174,23 @@ public final class APIServer: @unchecked Sendable {
             let l = loaded.first { $0.name == m.name }
             models.append(.object(["id": .string(m.name), "size_gb": .double((m.gb * 10).rounded() / 10), "fits": .bool(await pool.fits(m)),
                                    "state": .string(l == nil ? "not_loaded" : l!.loading ? "loading" : l!.busy ? "busy" : "loaded"),
-                                   "vision": .bool(l?.vision ?? false)]))
+                                   "vision": .bool(l?.vision ?? false),
+                                   "context": .object(["chat": .int(await pool.contextLimit(m.name, task: .chat)),
+                                                       "work": .int(await pool.contextLimit(m.name, task: .work))])]))
         }
         return .object(["version": .string(context.version), "protection": context.protection(), "models": .array(models),
-                        "waiting": .int(await pool.gate.waitingCount)])
+                        "recent": (await pool.recent).map { .string($0) } ?? .null,
+                        "waiting": .int(await pool.gate.waitingCount), "requests": .int(admission.running), "download": context.download()])
     }
 
-    private func complete(_ chat: ChatRequest, _ engine: Engine, _ priority: Priority, _ s: Session) async throws {
+    private func complete(_ chat: ChatRequest, _ engine: Engine, _ priority: Priority, _ owner: String, _ s: Session) async throws {
         let id = "chatcmpl-\(UUID().uuidString)", created = Int(Date().timeIntervalSince1970), model = engine.name
         let pacer = context.pacer()
         // 返事を送り始める前に断れるものは断る
         if chat.hasImages && !engine.vision { throw APIError(400, "the model '\(model)' cannot read images") }
         guard chat.stream else {
             var text = "", calls: [FunctionCall] = []
-            for try await event in engine.generate(chat, pacer: pacer, priority: priority) {
+            for try await event in engine.generate(chat, pacer: pacer, priority: priority, owner: owner) {
                 switch event {
                 case .text(let t): text += t
                 case .reasoning: break
@@ -171,14 +204,14 @@ public final class APIServer: @unchecked Sendable {
         try await s.send(Data("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n".utf8))
         do {
             try await s.send(OpenAIJSON.chunk(id: id, model: model, created: created, delta: ["role": "assistant", "content": ""]))
-            for try await event in engine.generate(chat, pacer: pacer, priority: priority) {
+            for try await event in engine.generate(chat, pacer: pacer, priority: priority, owner: owner) {
                 switch event {
                 case .text(let t): try await s.send(OpenAIJSON.chunk(id: id, model: model, created: created, delta: ["content": t]))
                 case .reasoning(let t): try await s.send(OpenAIJSON.chunk(id: id, model: model, created: created, delta: ["reasoning_content": t]))
                 case .toolCalls(let c): try await s.send(OpenAIJSON.chunk(id: id, model: model, created: created, delta: OpenAIJSON.toolCallsDelta(c)))
-                case .finished(let reason, let usage, _):
+                case .finished(let reason, let usage, let speed):
                     try await s.send(OpenAIJSON.chunk(id: id, model: model, created: created, delta: [:], finish: reason))
-                    if chat.includeUsage { try await s.send(OpenAIJSON.usageChunk(id: id, model: model, created: created, usage: usage)) }
+                    if chat.includeUsage { try await s.send(OpenAIJSON.usageChunk(id: id, model: model, created: created, usage: usage, tokensPerSecond: speed)) }
                 }
             }
             try await s.send(OpenAIJSON.doneEvent)
@@ -209,10 +242,11 @@ private final class Session: @unchecked Sendable {
         connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .idempotent)
         DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [connection] in connection.cancel() }
     }
-    func reply(_ status: Int, _ body: Data) async {
+    func reply(_ status: Int, _ body: Data, retryAfter: Int? = nil) async {
         let names = [200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 411: "Length Required", 413: "Content Too Large",
-                     401: "Unauthorized", 431: "Request Header Fields Too Large", 500: "Internal Server Error", 503: "Service Unavailable"]
-        let head = "HTTP/1.1 \(status) \(names[status] ?? "Error")\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                     401: "Unauthorized", 429: "Too Many Requests", 431: "Request Header Fields Too Large", 500: "Internal Server Error", 503: "Service Unavailable"]
+        let retry = retryAfter.map { "Retry-After: \($0)\r\n" } ?? ""
+        let head = "HTTP/1.1 \(status) \(names[status] ?? "Error")\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\n\(retry)Connection: close\r\n\r\n"
         do { try await send(Data(head.utf8) + body); finish() } catch { connection.cancel() }
     }
 }

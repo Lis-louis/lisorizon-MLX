@@ -165,14 +165,76 @@ import Testing
         #expect(PoolPlanner.plan(want: "c", wantGB: 6, loaded: [busyB, busyA], budgetGB: 16) == .wait)
         #expect(PoolPlanner.plan(want: "c", wantGB: 12, loaded: [b, a], budgetGB: 16) == .load(evict: ["a", "b"]))
     }
+    @Test func largeModelRunsAlone() {
+        // 24 GB の Mac：40% は 9.6 GB。gpt-oss（11 GB → 12.65）は大きい、Gemma 12B（6.3 GB → 7.2）は小さい
+        let small = PoolEntry(name: "gemma", gb: 6.3, busy: false, lastUsed: 1)
+        let large = PoolEntry(name: "gpt", gb: 11, busy: false, lastUsed: 2)
+        // 大きいモデルを読むなら、空きがあっても、ほかをすべて降ろす
+        #expect(PoolPlanner.plan(want: "gpt", wantGB: 11, loaded: [small], budgetGB: 30, largeGB: 9.6) == .load(evict: ["gemma"]))
+        // 大きいモデルが入っていたら、小さいモデルを読む前に降ろす
+        #expect(PoolPlanner.plan(want: "gemma", wantGB: 6.3, loaded: [large], budgetGB: 30, largeGB: 9.6) == .load(evict: ["gpt"]))
+        // 小さいもの同士は並べてよい
+        #expect(PoolPlanner.plan(want: "e4b", wantGB: 4.8, loaded: [small], budgetGB: 30, largeGB: 9.6) == .load(evict: []))
+        // 降ろすべきモデルが使い中なら待つ
+        var busy = small; busy.busy = true
+        #expect(PoolPlanner.plan(want: "gpt", wantGB: 11, loaded: [busy], budgetGB: 30, largeGB: 9.6) == .wait)
+    }
+    @Test func recentlyUsedModelsAreNotSwappedOut() {
+        let recent = PoolEntry(name: "a", gb: 11, busy: false, lastUsed: 1, idleSeconds: 30)
+        #expect(PoolPlanner.plan(want: "b", wantGB: 11, loaded: [recent], budgetGB: 18, keepRecentSeconds: 120) == .tooSoon(90))
+        var old = recent; old.idleSeconds = 200
+        #expect(PoolPlanner.plan(want: "b", wantGB: 11, loaded: [old], budgetGB: 18, keepRecentSeconds: 120) == .load(evict: ["a"]))
+        // 降ろさずに済むなら、最近使ったものがあっても読む
+        #expect(PoolPlanner.plan(want: "b", wantGB: 4, loaded: [recent], budgetGB: 18, keepRecentSeconds: 120) == .load(evict: []))
+    }
+    @Test func eachAppTakesTurns() async throws {
+        let gate = PriorityGate()
+        try await gate.enter(owner: "busy-app")
+        let order = Order()
+        var tasks: [Task<Void, Error>] = []
+        // 頼み続けるアプリの 3 件のあとに、別のアプリの 1 件が来る
+        for (i, owner) in ["busy-app", "busy-app", "busy-app", "other"].enumerated() {
+            tasks.append(Task { try await gate.enter(owner: owner); await order.add(owner); await gate.leave() })
+            while await gate.waitingCount < i + 1 { await Task.yield() }
+        }
+        await gate.leave()
+        for t in tasks { try await t.value }
+        #expect(await order.items == ["other", "busy-app", "busy-app", "busy-app"])
+    }
+    @Test func admissionLimitsEachAppAndTheTotal() throws {
+        let a = Admission(perCaller: 2, total: 3)
+        try a.enter("x"); try a.enter("x")
+        #expect(throws: APIError.self) { try a.enter("x") }
+        try a.enter("y")
+        do { try a.enter("z"); Issue.record("should be full") } catch let e as APIError {
+            #expect(e.status == 429 && e.code == APIError.tooManyRequests && e.retryAfter == 5)
+        }
+        a.leave("x")
+        try a.enter("z")
+        #expect(a.running == 3)
+        a.leave("nobody")
+        #expect(a.running == 3)
+    }
 }
 
 @Suite struct AccessTests {
+    @Test func oldKeysKeepWorkingAndKeyRulesApply() throws {
+        // 前の版の keys.json（決まりの欄がない）も読め、設定に従う
+        let old = #"[{"id":"6F1C9B4E-0000-4000-8000-000000000001","name":"suzu","hash":"x","hint":"abcd","priority":"normal","canManage":false,"created":0}]"#
+        let keys = try JSONDecoder().decode([APIKey].self, from: Data(old.utf8))
+        #expect(keys[0].autoLoad == nil && keys[0].models == nil && keys[0].maxTokens == nil)
+        var (key, secret) = APIKey.make(name: "app")
+        key.models = ["gemma"]; key.maxTokens = 512
+        let c = try Access.caller(authorization: "Bearer \(secret)", keys: [key], required: false)
+        #expect(c.may(use: "gemma") && !c.may(use: "gpt") && c.maxTokens == 512 && c.owner == "key:app")
+        #expect(Caller(name: nil, priority: .normal, canManage: false).may(use: "gpt"))
+    }
     @Test func keys() throws {
         let (key, secret) = APIKey.make(name: "app", priority: .high, canManage: true)
         #expect(secret.hasPrefix("lsk-") && secret.count > 40 && key.hint == String(secret.suffix(4)) && !key.hash.contains(secret))
         let c = try Access.caller(authorization: "Bearer \(secret)", keys: [key], required: true)
-        #expect(c == Caller(name: "app", priority: .high, canManage: true))
+        // 新しい鍵は、すでに読み込んだモデルだけ使える
+        #expect(c == Caller(name: "app", priority: .high, canManage: true, autoLoad: false))
         #expect(throws: APIError.self) { try Access.caller(authorization: nil, keys: [key], required: true) }
         #expect(throws: APIError.self) { try Access.caller(authorization: "Bearer lsk-wrong", keys: [key], required: true) }
         #expect(throws: APIError.self) { try Access.caller(authorization: "Bearer lsk-wrong", keys: [key], required: false) }

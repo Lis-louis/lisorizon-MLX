@@ -13,9 +13,17 @@ public struct APIKey: Codable, Sendable, Equatable, Identifiable {
     /// モデルの読み込み・降ろすを頼めるか
     public var canManage: Bool
     public var created: Date
+    /// 頼みに書いたモデルを自動で読み込んでよいか（nil なら設定の「名前で読み込む」に従う。新しい鍵は false）
+    public var autoLoad: Bool?
+    /// 使ってよいモデル（nil ならすべて）
+    public var models: [String]?
+    /// 1 回の返事の長さの上限（字句。nil なら上限なし）
+    public var maxTokens: Int?
 
-    public init(id: UUID = UUID(), name: String, hash: String, hint: String, priority: Priority = .normal, canManage: Bool = false, created: Date = Date()) {
+    public init(id: UUID = UUID(), name: String, hash: String, hint: String, priority: Priority = .normal, canManage: Bool = false, created: Date = Date(),
+                autoLoad: Bool? = nil, models: [String]? = nil, maxTokens: Int? = nil) {
         self.id = id; self.name = name; self.hash = hash; self.hint = hint; self.priority = priority; self.canManage = canManage; self.created = created
+        self.autoLoad = autoLoad; self.models = models; self.maxTokens = maxTokens
     }
 
     /// 新しい鍵を作る。secret は利用者に一度だけ見せ、保存しない
@@ -24,7 +32,8 @@ public struct APIKey: Codable, Sendable, Equatable, Identifiable {
         let bytes = (0..<32).map { _ in UInt8.random(in: .min ... .max, using: &random) }
         let secret = "lsk-" + Data(bytes).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
-        return (APIKey(name: name, hash: digest(secret), hint: String(secret.suffix(4)), priority: priority, canManage: canManage), secret)
+        // 新しい鍵は、すでに読み込んだモデルだけ使える（勝手に大きなモデルを読み込ませない）
+        return (APIKey(name: name, hash: digest(secret), hint: String(secret.suffix(4)), priority: priority, canManage: canManage, autoLoad: false), secret)
     }
 
     public static func digest(_ secret: String) -> String {
@@ -38,7 +47,17 @@ public struct Caller: Sendable, Equatable {
     public var name: String?
     public var priority: Priority
     public var canManage: Bool
-    public init(name: String?, priority: Priority, canManage: Bool) { self.name = name; self.priority = priority; self.canManage = canManage }
+    /// nil なら設定に従う
+    public var autoLoad: Bool?
+    public var models: [String]?
+    public var maxTokens: Int?
+    public init(name: String?, priority: Priority, canManage: Bool, autoLoad: Bool? = nil, models: [String]? = nil, maxTokens: Int? = nil) {
+        self.name = name; self.priority = priority; self.canManage = canManage; self.autoLoad = autoLoad; self.models = models; self.maxTokens = maxTokens
+    }
+    /// 頼みの数や順番を数えるときの名前
+    public var owner: String { name.map { "key:" + $0 } ?? "anonymous" }
+    /// このモデルを使ってよいか
+    public func may(use model: String) -> Bool { models.map { $0.contains(model) } ?? true }
 }
 
 public enum Access {
@@ -57,7 +76,9 @@ public enum Access {
             return anonymous
         }
         let hash = APIKey.digest(String(parts[1]).trimmingCharacters(in: .whitespaces))
-        if let k = keys.first(where: { $0.hash == hash }) { return Caller(name: k.name, priority: k.priority, canManage: k.canManage) }
+        if let k = keys.first(where: { $0.hash == hash }) {
+            return Caller(name: k.name, priority: k.priority, canManage: k.canManage, autoLoad: k.autoLoad, models: k.models, maxTokens: k.maxTokens)
+        }
         // 鍵の要らない設定でも、間違った鍵は断る（設定の誤りに気づけるように）
         throw APIError(401, "the API key is not valid")
     }

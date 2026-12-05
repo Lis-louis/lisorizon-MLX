@@ -2,7 +2,24 @@ import Foundation
 
 public struct APIError: Error, Sendable, Equatable {
     public var status: Int, message: String
-    public init(_ status: Int, _ message: String) { self.status = status; self.message = message }
+    /// 失敗の種類（OpenAI の code。会話が長すぎるときは context_length_exceeded）
+    public var code: String?
+    /// 何秒後に試してよいか（Retry-After で返す）
+    public var retryAfter: Int?
+    public init(_ status: Int, _ message: String, code: String? = nil, retryAfter: Int? = nil) {
+        self.status = status; self.message = message; self.code = code; self.retryAfter = retryAfter.map { max(1, $0) }
+    }
+    public static let contextLengthExceeded = "context_length_exceeded"
+    /// Mac の保護のため止まっている
+    public static let protectionPaused = "protection_paused"
+    /// 空いているメモリが足りない
+    public static let memoryLow = "memory_low"
+    /// 保護のためモデルを降ろした直後で、まだ読み込み直せない
+    public static let modelCooldown = "model_cooldown"
+    /// 使ったばかりのモデルなので、まだ入れ替えられない
+    public static let modelInUse = "model_in_use"
+    /// 待っている頼みが多すぎる
+    public static let tooManyRequests = "too_many_requests"
 }
 
 /// 道具の呼び出し（返事の中のもの・会話の履歴の中のもの）。arguments は JSON の文
@@ -39,6 +56,10 @@ public struct ChatRequest: Sendable, Equatable {
     public var stop: [String]
     public var stream: Bool
     public var includeUsage: Bool
+    /// 頼みの種類（lisorizon だけの "lisorizon_task"。無ければ作業として大きい上限を使う）
+    public var task: TaskKind
+    /// 入力の長さの上限（字句数）。受け口がモデルとメモリから決める
+    public var contextLimit: Int?
     public var hasImages: Bool { messages.contains { !$0.images.isEmpty } }
 
     /// 画像 1 枚の上限（バイト）
@@ -91,6 +112,11 @@ public struct ChatRequest: Sendable, Equatable {
         stop.removeAll { $0.isEmpty }
         stream = body["stream"] as? Bool ?? false
         includeUsage = (body["stream_options"] as? [String: Any])?["include_usage"] as? Bool ?? false
+        if let t = body["lisorizon_task"], !(t is NSNull) {
+            guard let s = t as? String, let k = TaskKind(rawValue: s) else { throw APIError(400, "lisorizon_task must be chat or work") }
+            task = k
+        } else { task = .work }
+        contextLimit = nil
     }
 
     static func turn(_ m: [String: Any]) throws -> ChatTurn {
@@ -186,7 +212,9 @@ public struct Usage: Sendable, Equatable {
 public enum OpenAIJSON {
     public static func data(_ object: [String: Any]) -> Data { (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8) }
     public static func error(_ e: APIError) -> Data {
-        data(["error": ["message": e.message, "type": e.status < 500 ? "invalid_request_error" : "server_error", "code": NSNull(), "param": NSNull()]])
+        var body: [String: Any] = ["message": e.message, "type": e.status < 500 ? "invalid_request_error" : "server_error", "code": e.code.map { $0 as Any } ?? NSNull(), "param": NSNull()]
+        if let r = e.retryAfter { body["retry_after"] = r }
+        return data(["error": body])
     }
     public static func models(_ list: [(id: String, loaded: Bool)]) -> Data {
         data(["object": "list", "data": list.map { ["id": $0.id, "object": "model", "created": 0, "owned_by": "local", "loaded": $0.loaded] as [String: Any] }])
@@ -208,7 +236,9 @@ public enum OpenAIJSON {
     public static func toolCallsDelta(_ calls: [FunctionCall]) -> [String: Any] {
         ["tool_calls": calls.enumerated().map { i, c in var j = c.json; j["index"] = i; return j }]
     }
-    public static func usageChunk(id: String, model: String, created: Int, usage: Usage) -> Data {
-        event(data(["id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": [[String: Any]](), "usage": usage.json]))
+    public static func usageChunk(id: String, model: String, created: Int, usage: Usage, tokensPerSecond: Double? = nil) -> Data {
+        var u = usage.json
+        if let s = tokensPerSecond, s.isFinite { u["tokens_per_second"] = NSDecimalNumber(string: String(format: "%.1f", s)) }
+        return event(data(["id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": [[String: Any]](), "usage": u]))
     }
 }

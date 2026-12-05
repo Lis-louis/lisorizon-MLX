@@ -1,0 +1,185 @@
+import Foundation
+import ServerCore
+
+/// MCP の道具をくれるプログラムと、標準入出力（1 行 1 つの JSON-RPC）で話す
+public final class MCPClient: @unchecked Sendable {
+    public let server: MCPServer
+    private let process = Process()
+    private let input = Pipe(), output = Pipe(), errors = Pipe()
+    private let lock = NSLock()
+    private var nextID = 1
+    private var pending: [Int: CheckedContinuation<JSON, Error>] = [:]
+    private var buffer = Data()
+    private var closed = false
+
+    public init(_ server: MCPServer) { self.server = server }
+
+    public func start() async throws {
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        process.arguments = [server.command] + server.args
+        var env = ProcessInfo.processInfo.environment
+        // アプリから動かすと PATH が短いので、よく使う場所を足す
+        env["PATH"] = (env["PATH"].map { $0 + ":" } ?? "") + "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        for (k, v) in server.env { env[k] = v }
+        process.environment = env
+        process.standardInput = input; process.standardOutput = output; process.standardError = errors
+        output.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData
+            if d.isEmpty { h.readabilityHandler = nil; self?.fail(ToolError("The MCP server \(self?.server.name ?? "") stopped.")) } else { self?.receive(d) }
+        }
+        errors.fileHandleForReading.readabilityHandler = { h in _ = h.availableData }   // 読み捨てる（詰まらないように）
+        process.terminationHandler = { [weak self] _ in self?.fail(ToolError("The MCP server \(self?.server.name ?? "") stopped.")) }
+        try process.run()
+        _ = try await request("initialize", .object([
+            "protocolVersion": .string("2025-06-18"),
+            "capabilities": .object([:]),
+            "clientInfo": .object(["name": .string("lisorizon-MLX"), "version": .string("1")]),
+        ]))
+        try send(.object(["jsonrpc": .string("2.0"), "method": .string("notifications/initialized")]))
+    }
+
+    public func stop() {
+        lock.withLock { closed = true }
+        output.fileHandleForReading.readabilityHandler = nil
+        errors.fileHandleForReading.readabilityHandler = nil
+        if process.isRunning { process.terminate() }
+        fail(CancellationError())
+    }
+
+    /// 道具の一覧
+    public func tools() async throws -> [MCPTool] {
+        var out: [MCPTool] = [], cursor: String?
+        repeat {
+            let r = try await request("tools/list", cursor.map { .object(["cursor": .string($0)]) } ?? .object([:]))
+            if case .array(let list)? = r["tools"] {
+                for t in list {
+                    guard let name = t["name"]?.string else { continue }
+                    let readOnly = t["annotations"]?["readOnlyHint"] == .bool(true)
+                    out.append(MCPTool(client: self, remoteName: name, description: t["description"]?.string ?? "",
+                                       schema: t["inputSchema"] ?? .object(["type": .string("object")]), readOnly: readOnly))
+                }
+            }
+            cursor = r["nextCursor"]?.string
+        } while cursor != nil && out.count < 500
+        return out
+    }
+
+    public func call(_ name: String, _ args: JSON) async throws -> String {
+        let r = try await request("tools/call", .object(["name": .string(name), "arguments": args]))
+        var text: [String] = []
+        if case .array(let parts)? = r["content"] {
+            for p in parts {
+                switch p["type"]?.string {
+                case "text": text.append(p["text"]?.string ?? "")
+                case "resource": text.append(p["resource"]?["text"]?.string ?? "(resource)")
+                case let t?: text.append("(\(t) content)")
+                default: break
+                }
+            }
+        }
+        let joined = text.joined(separator: "\n")
+        if r["isError"] == .bool(true) { throw ToolError(joined.isEmpty ? "The tool failed." : joined) }
+        return joined
+    }
+
+    private func request(_ method: String, _ params: JSON, timeout: Double = 60) async throws -> JSON {
+        let id: Int = lock.withLock { defer { nextID += 1 }; return nextID }
+        let timer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(timeout))
+            self?.finish(id, .failure(ToolError("The MCP server did not answer in time.")))
+        }
+        defer { timer.cancel() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<JSON, Error>) in
+                let ok: Bool = lock.withLock { if closed { return false }; pending[id] = c; return true }
+                guard ok else { c.resume(throwing: CancellationError()); return }
+                do { try send(.object(["jsonrpc": .string("2.0"), "id": .int(id), "method": .string(method), "params": params])) }
+                catch { finish(id, .failure(error)) }
+            }
+        } onCancel: { [weak self] in self?.finish(id, .failure(CancellationError())) }
+    }
+
+    private func send(_ message: JSON) throws {
+        try input.fileHandleForWriting.write(contentsOf: Data((message.text + "\n").utf8))
+    }
+
+    private func finish(_ id: Int, _ r: Result<JSON, Error>) {
+        let c = lock.withLock { pending.removeValue(forKey: id) }
+        c?.resume(with: r)
+    }
+
+    private func fail(_ e: Error) {
+        let all = lock.withLock { () -> [CheckedContinuation<JSON, Error>] in closed = true; defer { pending = [:] }; return Array(pending.values) }
+        for c in all { c.resume(throwing: e) }
+    }
+
+    private func receive(_ d: Data) {
+        let lines: [Data] = lock.withLock {
+            buffer.append(d)
+            var out: [Data] = []
+            while let nl = buffer.firstIndex(of: 0x0A) {
+                out.append(buffer[buffer.startIndex..<nl])
+                buffer = Data(buffer[buffer.index(after: nl)...])
+            }
+            return out
+        }
+        for line in lines {
+            guard let msg = JSON(text: String(decoding: line, as: UTF8.self)), case .int(let id)? = msg["id"] else { continue }
+            if let e = msg["error"] { finish(id, .failure(ToolError(e["message"]?.string ?? "MCP error"))) }
+            else if msg["method"] == nil { finish(id, .success(msg["result"] ?? .object([:]))) }
+            else {
+                // 相手からの頼み（使っていない）には「無い」と答える
+                try? send(.object(["jsonrpc": .string("2.0"), "id": .int(id), "error": .object(["code": .int(-32601), "message": .string("not supported")])]))
+            }
+        }
+    }
+}
+
+public struct MCPTool: AgentTool {
+    let client: MCPClient
+    public let remoteName: String
+    public let spec: ToolSpec
+
+    init(client: MCPClient, remoteName: String, description: String, schema: JSON, readOnly: Bool) {
+        self.client = client; self.remoteName = remoteName
+        // モデルのテンプレートが読める名前にする
+        let raw = "\(client.server.name)_\(remoteName)"
+        let safe = String(raw.map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" ? $0 : "_" }.prefix(64))
+        spec = ToolSpec(name: safe, description: "[\(client.server.name)] " + description, parameters: schema, risk: readOnly ? .read : .execute)
+    }
+    public func summary(_ a: JSON) -> String { "MCP \(client.server.name)：\(remoteName)" }
+    public func preview(_ a: JSON, _ ctx: ToolContext) async -> String? { a.text.count > 2000 ? String(a.text.prefix(2000)) + "…" : a.text }
+    public func run(_ a: JSON, _ ctx: ToolContext) async throws -> ToolOutput { ToolOutput(try await client.call(remoteName, a)) }
+}
+
+/// 設定にある MCP のプログラムを起こし、道具を集める
+public actor MCPHub {
+    private var clients: [String: MCPClient] = [:]
+    private var cache: [String: [MCPTool]] = [:]
+    public private(set) var problems: [String: String] = [:]
+    public init() {}
+
+    public func tools(for servers: [MCPServer]) async -> [any AgentTool] {
+        let wanted = servers.filter(\.enabled)
+        // 設定から消えたものは止める
+        for (name, c) in clients where !wanted.contains(where: { $0.name == name && $0 == c.server }) {
+            c.stop(); clients[name] = nil; cache[name] = nil
+        }
+        var out: [any AgentTool] = []
+        for s in wanted {
+            if let t = cache[s.name] { out += t as [any AgentTool]; continue }
+            let c = MCPClient(s)
+            do {
+                try await c.start()
+                let t = try await c.tools()
+                clients[s.name] = c; cache[s.name] = t; problems[s.name] = nil
+                out += t as [any AgentTool]
+            } catch {
+                c.stop(); problems[s.name] = "\(error)"
+            }
+        }
+        return out
+    }
+
+    public func stopAll() { for c in clients.values { c.stop() }; clients = [:]; cache = [:] }
+}

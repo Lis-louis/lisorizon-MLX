@@ -5,6 +5,8 @@ cd "${0:h}/.."
 P=build/derived/Build/Products/Release; A=build/lisorizon-MLX.app
 rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
 cp "$P/LisorizonApp" "$A/Contents/MacOS/lisorizon-MLX"
+# 端末のコマンド（設定の「CLI」から /usr/local/bin にリンクを置ける）
+cp "$P/lisorizon" "$A/Contents/MacOS/lisorizon"
 for b in "$P"/*.bundle; do cp -R "$b" "$A/Contents/Resources/"; done
 I=build/icon.iconset; rm -rf "$I"; mkdir -p "$I"
 for z in 16 32 128 256 512; do
@@ -25,13 +27,17 @@ cat > "$A/Contents/Info.plist" <<X
 <key>CFBundleExecutable</key><string>lisorizon-MLX</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.3.0</string>
-<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>0.5.0</string>
+<key>CFBundleVersion</key><string>5</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>ja</string><string>en</string></array>
 <key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 Lis-louis. Code: MIT License. The lisorizon logo is not covered by the MIT License.</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSCalendarsFullAccessUsageDescription</key><string>AI がカレンダーの予定を見たり足したりするときに使います。The AI uses this to read and add calendar events when you ask.</string>
+<key>NSRemindersFullAccessUsageDescription</key><string>AI がリマインダーを見たり足したりするときに使います。The AI uses this to read and add reminders when you ask.</string>
+<key>NSAppleEventsUsageDescription</key><string>lisorizon コマンドを入れるときに、管理者のパスワードをたずねるために使います。Used to ask for an administrator password when installing the lisorizon command.</string>
 </dict></plist>
 X
+codesign --force --sign - "$A/Contents/MacOS/lisorizon"
 codesign --force --sign - "$A"

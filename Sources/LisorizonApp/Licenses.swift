@@ -22,13 +22,13 @@ struct LicensesView: View {
     @State private var page = Page.app
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(L("ライセンス", "Licenses")).font(.system(size: 18, weight: .semibold, design: .rounded))
+            Text(L("ライセンス", "Licenses")).font(.title2.weight(.semibold))
             Text(L("コードは MIT License です。lisorizon のロゴは対象外です。AI モデルの条件は、モデルごとに違います。",
-                   "The code is under the MIT License. The lisorizon logo is not. Each AI model has its own terms.")).font(.callout).foregroundStyle(Look.soft)
+                   "The code is under the MIT License. The lisorizon logo is not. Each AI model has its own terms.")).font(.callout).foregroundStyle(.secondary)
             Picker("", selection: $page) { ForEach(Page.allCases) { Text($0.title).tag($0) } }.pickerStyle(.segmented).labelsHidden()
-            PlainText(text: page.body).clipShape(RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Look.border))
-            HStack { Spacer(); Button(L("閉じる", "Close")) { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(PillButton(strong: true)) }
-        }.padding(20).frame(width: 680, height: 540).background(Look.canvas)
+            PlainText(text: page.body).clipShape(RoundedRectangle(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
+            HStack { Spacer(); Button(L("閉じる", "Close")) { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent) }
+        }.padding(20).frame(width: 680, height: 540).tint(Look.accent)
     }
 }
 
