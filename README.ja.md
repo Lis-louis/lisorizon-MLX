@@ -183,6 +183,7 @@ http://127.0.0.1:8081/v1
 |---|---|
 | `GET /v1/models` | 使えるモデルの一覧（`loaded` で読み込み済みかがわかる） |
 | `POST /v1/chat/completions` | 会話する（`stream`・`tools`・画像も使える） |
+| `POST /v1/embeddings` | 埋め込みのモデルで、文を数の並びにする（OpenAI と同じ形。`input` は文 1 つか、256 個までの並び） |
 | `GET /api/v1/status` | 保護の様子・モデルごとの状態・順番待ちの数 |
 | `POST /api/v1/models/load` | モデルを読み込む（`{"model": "名前"}`） |
 | `POST /api/v1/models/unload` | モデルを降ろす（`model` を書かなければ、すべて） |
@@ -204,6 +205,10 @@ curl http://127.0.0.1:8081/v1/chat/completions \
 - **会話の長さ**：上限はモデルとメモリから決めます（status の `context`）。超えたときは `code` が `context_length_exceeded` の 400 を返します。
   `"lisorizon_task": "chat"` を付けると、ふつうの会話の控えめな上限を使います
 - **ポート**：設定の「API」で変えられます
+- **埋め込み**：埋め込みのモデル（例：`mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ`）をダウンロードし、`POST /v1/embeddings` を呼びます。
+  フォルダに sentence-transformers のファイル（`modules.json`・`1_Pooling`）があるとき、`config.json` の architectures が「〜Model」だけのとき、フォルダの名前に `embed` が入っているときに、埋め込みのモデルとして扱います。
+  埋め込みのモデルは小さいので、大きいモデルと入れ替えずに隣に置きます。数の並びは長さ 1 にそろえて返します。
+  `dimensions` で短くでき（そろえ直します）、`encoding_format: "base64"` で little-endian の float32 を返します。status の各モデルの `kind`（`chat` か `embedding`）で種類が分かります
 
 ### アプリごとの鍵
 

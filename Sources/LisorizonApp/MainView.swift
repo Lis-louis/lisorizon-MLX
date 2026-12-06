@@ -124,7 +124,8 @@ struct MainView: View {
 
     /// モデルを選ぶ。読み込んだものだけを並べ、管理は別の窓で行う
     private var modelMenu: some View {
-        let ready = state.loaded.filter { !$0.loading }
+        let embedding = Set(state.models.filter { $0.kind == .embedding }.map(\.name))
+        let ready = state.loaded.filter { !$0.loading && !embedding.contains($0.name) }
         let name = state.loadingName.map { L("\($0) を読み込み中…", "Loading \($0)…") } ?? state.chatModel ?? L("モデルを選ぶ", "Choose a Model")
         return Menu {
             if !ready.isEmpty {
@@ -658,19 +659,20 @@ struct ModelsSheet: View {
                 Text(m.name).lineLimit(1).truncationMode(.middle).help(m.name)
                 HStack(spacing: 6) {
                     Text(String(format: "%.1f GB", m.gb))
+                    if m.kind == .embedding { Text(L("埋め込み・API の /v1/embeddings", "Embedding · API /v1/embeddings")).help(L("文を意味の数の並びにするモデルです。会話には使わず、大きいモデルの隣に置けます。", "Turns text into vectors. Not used for chat; it can stay loaded next to a large model.")) }
                     if state.isLarge(m) { Text(L("大きいモデル・ほかと並べない", "Large · runs alone")).help(L("Mac のメモリの 40% 以上を使うので、読み込むときはほかのモデルを降ろします。", "Uses 40% or more of your Mac's memory, so other models are unloaded when it loads.")) }
                     if loading { Text(L("読み込み中…", "Loading…")) }
                     else if let s { Text(s.busy ? L("使用中", "In use") : L("読み込み済み", "Loaded")); if s.vision { Image(systemName: "photo").accessibilityLabel(L("画像も読む", "Reads images")) } }
                 }.font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Menu {
+            if m.kind == .chat { Menu {
                 Picker(L("読み込み方", "Load as"), selection: Binding(get: { state.visionModes[m.name] ?? .auto }, set: { state.visionModes[m.name] = $0 })) {
                     ForEach(VisionMode.allCases) { Text($0.title).tag($0) }
                 }
             } label: { Image(systemName: "ellipsis") }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel(L("モデルの設定", "Model options"))
-            .help(L("画像を読む形で読み込むか（次に読み込むときから）", "Whether to load with image support (from the next load)"))
+            .help(L("画像を読む形で読み込むか（次に読み込むときから）", "Whether to load with image support (from the next load)")) }
             if loading { ProgressView().controlSize(.small) }
             else if s != nil { Button(L("降ろす", "Unload")) { Task { await state.unload(m) } } }
             else {

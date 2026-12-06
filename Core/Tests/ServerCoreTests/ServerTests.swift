@@ -179,6 +179,44 @@ import Testing
         var busy = small; busy.busy = true
         #expect(PoolPlanner.plan(want: "gpt", wantGB: 11, loaded: [busy], budgetGB: 30, largeGB: 9.6) == .wait)
     }
+    @Test func embeddingModelsStayBesideLargeModels() {
+        // 24 GB の Mac：大きいモデル（gpt-oss）の隣に、埋め込みのモデル（0.4 GB）を置ける
+        let large = PoolEntry(name: "gpt", gb: 11, busy: false, lastUsed: 1)
+        let embed = PoolEntry(name: "embed", gb: 0.4, busy: false, lastUsed: 2, companion: true)
+        #expect(PoolPlanner.plan(want: "embed", wantGB: 0.4, loaded: [large], budgetGB: 18, largeGB: 9.6, companion: true) == .load(evict: []))
+        // 大きいモデルを読むときも、埋め込みのモデルは降ろさない
+        let small = PoolEntry(name: "gemma", gb: 6.3, busy: false, lastUsed: 3)
+        #expect(PoolPlanner.plan(want: "gpt", wantGB: 11, loaded: [small, embed], budgetGB: 18, largeGB: 9.6) == .load(evict: ["gemma"]))
+        // 小さいモデルを読むときも、大きいモデルだけ降ろし、埋め込みのモデルは残す
+        #expect(PoolPlanner.plan(want: "gemma", wantGB: 6.3, loaded: [large, embed], budgetGB: 18, largeGB: 9.6) == .load(evict: ["gpt"]))
+        // メモリが足りなければ、埋め込みのモデルもほかと同じく古い順に降ろす
+        #expect(PoolPlanner.plan(want: "gpt", wantGB: 11, loaded: [embed], budgetGB: 12.8, largeGB: 9.6) == .load(evict: ["embed"]))
+    }
+    @Test func embeddingRequests() throws {
+        let one = try EmbeddingRequest(json: Data(#"{"model":"e","input":"こんにちは"}"#.utf8))
+        #expect(one.input == ["こんにちは"] && one.model == "e" && !one.base64 && one.dimensions == nil)
+        let many = try EmbeddingRequest(json: Data(#"{"input":["a","b"],"dimensions":2,"encoding_format":"base64"}"#.utf8))
+        #expect(many.input == ["a", "b"] && many.model == nil && many.base64 && many.dimensions == 2)
+        #expect(throws: APIError.self) { try EmbeddingRequest(json: Data(#"{"input":[]}"#.utf8)) }
+        #expect(throws: APIError.self) { try EmbeddingRequest(json: Data(#"{"input":[1,2]}"#.utf8)) }
+        #expect(throws: APIError.self) { try EmbeddingRequest(json: Data(#"{"model":"e"}"#.utf8)) }
+        #expect(throws: APIError.self) { try EmbeddingRequest(json: Data(#"{"input":"a","encoding_format":"int8"}"#.utf8)) }
+        let tooMany = "[" + Array(repeating: #""a""#, count: EmbeddingRequest.maxInputs + 1).joined(separator: ",") + "]"
+        #expect(throws: APIError.self) { try EmbeddingRequest(json: Data(#"{"input":\#(tooMany)}"#.utf8)) }
+        // 前から切って、長さを 1 にそろえ直す
+        let short = EmbeddingRequest.shorten([3, 4, 12], to: 2)
+        #expect(short == [0.6, 0.8])
+        #expect(EmbeddingRequest.shorten([1, 0], to: 5) == [1, 0])
+        // 返事の形（OpenAI と同じ）
+        let body = try #require(try JSONSerialization.jsonObject(with: OpenAIJSON.embeddings(model: "e", vectors: [[1, 0]], tokens: 3, base64: false)) as? [String: Any])
+        #expect(body["object"] as? String == "list")
+        let item = try #require((body["data"] as? [[String: Any]])?.first)
+        #expect(item["embedding"] as? [Double] == [1, 0] && item["index"] as? Int == 0)
+        #expect((body["usage"] as? [String: Any])?["prompt_tokens"] as? Int == 3)
+        let b64 = try #require(try JSONSerialization.jsonObject(with: OpenAIJSON.embeddings(model: "e", vectors: [[1, 0]], tokens: 3, base64: true)) as? [String: Any])
+        let text = try #require((b64["data"] as? [[String: Any]])?.first?["embedding"] as? String)
+        #expect(Data(base64Encoded: text)?.count == 8)
+    }
     @Test func recentlyUsedModelsAreNotSwappedOut() {
         let recent = PoolEntry(name: "a", gb: 11, busy: false, lastUsed: 1, idleSeconds: 30)
         #expect(PoolPlanner.plan(want: "b", wantGB: 11, loaded: [recent], budgetGB: 18, keepRecentSeconds: 120) == .tooSoon(90))

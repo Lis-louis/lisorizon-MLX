@@ -183,6 +183,7 @@ http://127.0.0.1:8081/v1
 |---|---|
 | `GET /v1/models` | Lists the models you can use (`loaded` tells whether each is loaded) |
 | `POST /v1/chat/completions` | Chat, with `stream`, `tools` and images |
+| `POST /v1/embeddings` | Turns text into vectors with an embedding model (OpenAI format; `input` is a string or up to 256 strings) |
 | `GET /api/v1/status` | Protection state, each model's state, and how many requests are waiting |
 | `POST /api/v1/models/load` | Loads a model (`{"model": "name"}`) |
 | `POST /api/v1/models/unload` | Unloads a model (all models if `model` is left out) |
@@ -204,6 +205,10 @@ curl http://127.0.0.1:8081/v1/chat/completions \
 - **Conversation length**: the limit comes from the model and memory (`context` in the status). Over the limit, a 400 with `code` `context_length_exceeded` is returned.
   Add `"lisorizon_task": "chat"` to use the smaller chat limit.
 - **Port**: change it in **Settings → API**.
+- **Embeddings**: download an embedding model (for example `mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ`) and call `POST /v1/embeddings`.
+  A model counts as an embedding model when its folder has sentence-transformers files (`modules.json`, `1_Pooling`), when `config.json` lists only `…Model` architectures, or when its folder name contains `embed`.
+  Embedding models are small, so they stay loaded next to a large model instead of replacing it. Vectors are normalized to length 1.
+  `dimensions` shortens them (and normalizes again), and `encoding_format: "base64"` returns little-endian float32. The status shows `kind` (`chat` or `embedding`) for each model.
 
 ### Per-app keys
 

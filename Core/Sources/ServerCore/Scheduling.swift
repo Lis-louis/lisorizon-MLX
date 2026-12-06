@@ -69,8 +69,11 @@ public struct PoolEntry: Sendable, Equatable {
     public var lastUsed: Double
     /// 最後に使ってからの秒数
     public var idleSeconds: Double
-    public init(name: String, gb: Double, busy: Bool, lastUsed: Double, idleSeconds: Double = .infinity) {
-        self.name = name; self.gb = gb; self.busy = busy; self.lastUsed = lastUsed; self.idleSeconds = idleSeconds
+    /// 付き添いのモデル（埋め込みのような小さなモデル）。大きいモデルの隣に置いてよく、大きいモデルを読むときも降ろさない
+    /// （メモリが足りないときは、ほかのモデルと同じく長く使っていない順に降ろす）
+    public var companion: Bool
+    public init(name: String, gb: Double, busy: Bool, lastUsed: Double, idleSeconds: Double = .infinity, companion: Bool = false) {
+        self.name = name; self.gb = gb; self.busy = busy; self.lastUsed = lastUsed; self.idleSeconds = idleSeconds; self.companion = companion
     }
 }
 
@@ -100,13 +103,15 @@ public enum PoolPlanner {
     ///   - budgetGB: モデルに使ってよいメモリの合計
     ///   - largeGB: これ以上を使う「大きいモデル」は、ほかのモデルと並べて読み込まない（Mac のメモリの 40%）
     ///   - keepRecentSeconds: これより最近使ったモデルは降ろさない（アプリ同士が別々のモデルを頼み合って、入れ替えを繰り返さないため）
+    ///   - companion: 読みたいモデルが付き添いのモデル（埋め込みなど）か。付き添いは大きいモデルの隣に置ける
     public static func plan(want: String, wantGB: Double, loaded: [PoolEntry], budgetGB: Double,
-                            largeGB: Double = .infinity, keepRecentSeconds: Double = 0) -> PoolPlan {
+                            largeGB: Double = .infinity, keepRecentSeconds: Double = 0, companion: Bool = false) -> PoolPlan {
         if loaded.contains(where: { $0.name == want }) { return .ready }
         let need = cost(wantGB)
         guard need <= budgetGB else { return .tooLarge }
-        // 大きいモデルを読むならほかをすべて、小さいモデルを読むなら大きいモデルを、先に降ろす
-        var evict = need >= largeGB ? loaded : loaded.filter { cost($0.gb) >= largeGB }
+        // 大きいモデルを読むならほかをすべて、小さいモデルを読むなら大きいモデルを、先に降ろす（付き添いのモデルは、どちらでも降ろさない・降ろさせない）
+        let others = loaded.filter { !$0.companion }
+        var evict = companion ? [] : need >= largeGB ? others : others.filter { cost($0.gb) >= largeGB }
         var free = budgetGB - loaded.reduce(0) { $0 + cost($1.gb) } + evict.reduce(0) { $0 + cost($1.gb) }
         // 足りなければ、長く使っていない順に降ろす
         for e in loaded.filter({ e in !e.busy && !evict.contains { $0.name == e.name } }).sorted(by: { $0.lastUsed < $1.lastUsed }) where free < need {

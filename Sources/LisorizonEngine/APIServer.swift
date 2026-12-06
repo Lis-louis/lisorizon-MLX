@@ -141,6 +141,20 @@ public final class APIServer: @unchecked Sendable {
                     try await complete(chat, lease.engine, caller.priority, caller.owner, s)
                 } catch { await pool.release(lease); throw error }
                 await pool.release(lease)
+            case ("POST", "/v1/embeddings"):
+                let req = try EmbeddingRequest(json: r.body)
+                if let p = context.paused() { throw APIError(503, p.reason, code: APIError.protectionPaused, retryAfter: p.retryAfter) }
+                if let m = req.model, !caller.may(use: m) { throw APIError(403, "this API key cannot use the model '\(m)'") }
+                try admission.enter(caller.owner)
+                defer { admission.leave(caller.owner) }
+                let lease = try await pool.leaseEmbedder(req.model, autoLoad: caller.autoLoad ?? access.autoLoad, fromApp: true)
+                do {
+                    if !caller.may(use: lease.embedder.name) { throw APIError(403, "this API key cannot use the model '\(lease.embedder.name)'") }
+                    let result = try await lease.embedder.embed(req.input, priority: caller.priority, owner: caller.owner)
+                    let vectors = result.vectors.map { EmbeddingRequest.shorten($0, to: req.dimensions) }
+                    await s.reply(200, OpenAIJSON.embeddings(model: lease.embedder.name, vectors: vectors, tokens: result.tokens, base64: req.base64))
+                } catch { await pool.release(lease); throw error }
+                await pool.release(lease)
             case ("GET", "/api/v1/status"):
                 await s.reply(200, OpenAIJSON.data(await status().any as? [String: Any] ?? [:]))
             case ("POST", "/api/v1/models/load"):
@@ -172,7 +186,7 @@ public final class APIServer: @unchecked Sendable {
         var models: [JSON] = []
         for m in await pool.models {
             let l = loaded.first { $0.name == m.name }
-            models.append(.object(["id": .string(m.name), "size_gb": .double((m.gb * 10).rounded() / 10), "fits": .bool(await pool.fits(m)),
+            models.append(.object(["id": .string(m.name), "kind": .string(m.kind.rawValue), "size_gb": .double((m.gb * 10).rounded() / 10), "fits": .bool(await pool.fits(m)),
                                    "state": .string(l == nil ? "not_loaded" : l!.loading ? "loading" : l!.busy ? "busy" : "loaded"),
                                    "vision": .bool(l?.vision ?? false),
                                    "context": .object(["chat": .int(await pool.contextLimit(m.name, task: .chat)),

@@ -209,7 +209,60 @@ public struct Usage: Sendable, Equatable {
     var json: [String: Any] { ["prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion] }
 }
 
+/// 埋め込みの頼み（POST /v1/embeddings。OpenAI と同じ形）
+public struct EmbeddingRequest: Sendable, Equatable {
+    public var model: String?
+    /// 埋め込む文（1 つでも、並びでもよい）
+    public var input: [String]
+    /// 返す数の個数（モデルの数より少なければ、前から切って長さを 1 にそろえ直す。Matryoshka の形のモデル向け）
+    public var dimensions: Int?
+    /// float（数の並び）か base64（little-endian の float32）
+    public var base64: Bool
+    /// 1 回に受ける文の数の上限
+    public static let maxInputs = 256
+
+    public init(json data: Data) throws {
+        guard let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw APIError(400, "body must be a JSON object") }
+        if let m = body["model"], !(m is NSNull) {
+            guard let s = m as? String, !s.isEmpty else { throw APIError(400, "model must be a model id") }
+            model = s
+        } else { model = nil }
+        switch body["input"] {
+        case let s as String: input = [s]
+        case let list as [Any]:
+            guard !list.isEmpty, let strings = list as? [String] else { throw APIError(400, "input must be a string or an array of strings") }
+            input = strings
+        default: throw APIError(400, "input is required (a string or an array of strings)")
+        }
+        guard input.count <= Self.maxInputs else { throw APIError(400, "input can have at most \(Self.maxInputs) items") }
+        if let d = body["dimensions"], !(d is NSNull) {
+            guard let n = d as? Int, n > 0 else { throw APIError(400, "dimensions must be a positive integer") }
+            dimensions = n
+        } else { dimensions = nil }
+        switch body["encoding_format"] as? String {
+        case nil, "float": base64 = false
+        case "base64": base64 = true
+        default: throw APIError(400, "encoding_format must be float or base64")
+        }
+    }
+
+    /// 数の個数を切って、長さを 1 にそろえ直す
+    public static func shorten(_ v: [Float], to n: Int?) -> [Float] {
+        guard let n, n < v.count else { return v }
+        let head = Array(v.prefix(n))
+        let norm = head.reduce(0) { $0 + $1 * $1 }.squareRoot()
+        return norm > 0 ? head.map { $0 / norm } : head
+    }
+}
+
 public enum OpenAIJSON {
+    public static func embeddings(model: String, vectors: [[Float]], tokens: Int, base64: Bool) -> Data {
+        let items: [[String: Any]] = vectors.enumerated().map { i, v in
+            let value: Any = base64 ? v.withUnsafeBufferPointer { Data(buffer: $0) }.base64EncodedString() : v.map { Double($0) }
+            return ["object": "embedding", "index": i, "embedding": value]
+        }
+        return data(["object": "list", "model": model, "data": items, "usage": ["prompt_tokens": tokens, "total_tokens": tokens]])
+    }
     public static func data(_ object: [String: Any]) -> Data { (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data("{}".utf8) }
     public static func error(_ e: APIError) -> Data {
         var body: [String: Any] = ["message": e.message, "type": e.status < 500 ? "invalid_request_error" : "server_error", "code": e.code.map { $0 as Any } ?? NSNull(), "param": NSNull()]

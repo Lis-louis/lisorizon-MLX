@@ -6,8 +6,10 @@ public struct ModelInfo: Sendable, Hashable, Identifiable {
     public var name: String
     public var url: URL
     public var gb: Double
+    /// 会話のモデルか、埋め込みのモデルか
+    public var kind: ModelKind
     public var id: String { url.path }
-    public init(name: String, url: URL, gb: Double) { self.name = name; self.url = url; self.gb = gb }
+    public init(name: String, url: URL, gb: Double, kind: ModelKind = .chat) { self.name = name; self.url = url; self.gb = gb; self.kind = kind }
 }
 
 /// 読み込んでいるモデルの様子（画面と API に見せる）
@@ -24,6 +26,12 @@ public struct LoadedModel: Sendable, Equatable {
 /// 使っている間は降ろされない、モデルの借り物
 public struct Lease: Sendable {
     public let engine: Engine
+    fileprivate let ticket: UUID
+}
+
+/// 使っている間は降ろされない、埋め込みのモデルの借り物
+public struct EmbedLease: Sendable {
+    public let embedder: Embedder
     fileprivate let ticket: UUID
 }
 
@@ -60,11 +68,14 @@ public actor ModelPool {
     private struct Slot {
         var info: ModelInfo
         var engine: Engine?
+        var embedder: Embedder?
         var leases: Set<UUID> = []
         var lastUsed: Double
         /// 最後に使った時刻（起動してからの秒）
         var usedAt = ProcessInfo.processInfo.systemUptime
-        var busy: Bool { !leases.isEmpty || engine?.busy == true || engine == nil }
+        /// 読み込み終わったか
+        var ready: Bool { engine != nil || embedder != nil }
+        var busy: Bool { !leases.isEmpty || engine?.busy == true || embedder?.busy == true || !ready }
     }
 
     public let gate = PriorityGate()
@@ -91,8 +102,9 @@ public actor ModelPool {
 
     public var loaded: [LoadedModel] {
         slots.values.sorted { $0.info.name < $1.info.name }.map {
-            LoadedModel(name: $0.info.name, gb: $0.info.gb, vision: $0.engine?.vision ?? false, busy: !$0.leases.isEmpty || $0.engine?.busy == true,
-                        loading: $0.engine == nil, idleSeconds: ProcessInfo.processInfo.systemUptime - $0.usedAt)
+            LoadedModel(name: $0.info.name, gb: $0.info.gb, vision: $0.engine?.vision ?? false,
+                        busy: !$0.leases.isEmpty || $0.engine?.busy == true || $0.embedder?.busy == true,
+                        loading: !$0.ready, idleSeconds: ProcessInfo.processInfo.systemUptime - $0.usedAt)
         }
     }
 
@@ -126,6 +138,9 @@ public actor ModelPool {
             if let name { want = name }
             else if let recent { want = recent }
             else { throw APIError(503, "no model is loaded") }
+            if catalog.first(where: { $0.name == want })?.kind == .embedding {
+                throw APIError(400, "the model '\(want)' is an embedding model; use /v1/embeddings")
+            }
             if var slot = slots[want], let engine = slot.engine {
                 let ticket = UUID()
                 slot.leases.insert(ticket); clock += 1; slot.lastUsed = clock; slot.usedAt = ProcessInfo.processInfo.systemUptime
@@ -143,9 +158,43 @@ public actor ModelPool {
         }
     }
 
-    public func release(_ lease: Lease) {
-        for (name, var slot) in slots where slot.leases.contains(lease.ticket) {
-            slot.leases.remove(lease.ticket); clock += 1; slot.lastUsed = clock; slot.usedAt = ProcessInfo.processInfo.systemUptime
+    /// 埋め込みに使うモデルを借りる。name が nil なら、読み込み済みの埋め込みのモデル、無ければこの Mac にある埋め込みのモデルが 1 つだけならそれ
+    public func leaseEmbedder(_ name: String?, autoLoad: Bool, fromApp: Bool = false) async throws -> EmbedLease {
+        let started = ProcessInfo.processInfo.systemUptime
+        let embedders = catalog.filter { $0.kind == .embedding }
+        let want: String
+        if let name { want = name }
+        else if let loaded = slots.values.filter({ $0.info.kind == .embedding }).max(by: { $0.lastUsed < $1.lastUsed })?.info.name { want = loaded }
+        else if embedders.count == 1 { want = embedders[0].name }
+        else { throw APIError(400, embedders.isEmpty ? "no embedding model is on this Mac" : "model is required (more than one embedding model is on this Mac)") }
+        if let info = catalog.first(where: { $0.name == want }), info.kind != .embedding {
+            throw APIError(400, "the model '\(want)' is not an embedding model")
+        }
+        while true {
+            try Task.checkCancellation()
+            if var slot = slots[want], let embedder = slot.embedder {
+                let ticket = UUID()
+                slot.leases.insert(ticket); clock += 1; slot.lastUsed = clock; slot.usedAt = ProcessInfo.processInfo.systemUptime
+                slots[want] = slot
+                return EmbedLease(embedder: embedder, ticket: ticket)
+            }
+            if slots[want] == nil {
+                guard autoLoad else { throw APIError(404, "model '\(want)' is not loaded") }
+                try await load(want, fromApp: fromApp)
+            } else {
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            if ProcessInfo.processInfo.systemUptime - started > Self.maxWait { throw APIError(503, "timed out waiting for the model") }
+        }
+    }
+
+    public func release(_ lease: EmbedLease) { release(ticket: lease.ticket) }
+
+    public func release(_ lease: Lease) { release(ticket: lease.ticket) }
+
+    private func release(ticket: UUID) {
+        for (name, var slot) in slots where slot.leases.contains(ticket) {
+            slot.leases.remove(ticket); clock += 1; slot.lastUsed = clock; slot.usedAt = ProcessInfo.processInfo.systemUptime
             slots[name] = slot
         }
     }
@@ -163,9 +212,10 @@ public actor ModelPool {
         while true {
             try Task.checkCancellation()
             if slots[name] != nil { return }
-            let entries = slots.values.map { PoolEntry(name: $0.info.name, gb: $0.info.gb, busy: $0.busy, lastUsed: $0.lastUsed, idleSeconds: now - $0.usedAt) }
+            let entries = slots.values.map { PoolEntry(name: $0.info.name, gb: $0.info.gb, busy: $0.busy, lastUsed: $0.lastUsed, idleSeconds: now - $0.usedAt,
+                                                       companion: $0.info.kind == .embedding) }
             switch PoolPlanner.plan(want: name, wantGB: info.gb, loaded: entries, budgetGB: policy.budgetGB,
-                                    largeGB: policy.largeGB, keepRecentSeconds: fromApp ? Self.keepRecentSeconds : 0) {
+                                    largeGB: policy.largeGB, keepRecentSeconds: fromApp ? Self.keepRecentSeconds : 0, companion: info.kind == .embedding) {
             case .ready: return
             case .tooLarge: throw APIError(400, "the model '\(name)' is too large for the memory limit")
             case .tooSoon(let wait):
@@ -185,10 +235,16 @@ public actor ModelPool {
                 clock += 1
                 slots[name] = Slot(info: info, engine: nil, lastUsed: clock)
                 do {
-                    let engine = try await Engine(name: name, directory: info.url, vision: policy.vision(name), gate: gate)
-                    // 読み込んでいる間に危なくなったら使わない
-                    if let why = policy.blocker() { await engine.close(); slots[name] = nil; Engine.releaseMemory(); throw APIError(503, why, code: APIError.memoryLow, retryAfter: 60) }
-                    slots[name]?.engine = engine
+                    if info.kind == .embedding {
+                        let embedder = try await Embedder(name: name, directory: info.url, gate: gate)
+                        if let why = policy.blocker() { await embedder.close(); slots[name] = nil; Engine.releaseMemory(); throw APIError(503, why, code: APIError.memoryLow, retryAfter: 60) }
+                        slots[name]?.embedder = embedder
+                    } else {
+                        let engine = try await Engine(name: name, directory: info.url, vision: policy.vision(name), gate: gate)
+                        // 読み込んでいる間に危なくなったら使わない
+                        if let why = policy.blocker() { await engine.close(); slots[name] = nil; Engine.releaseMemory(); throw APIError(503, why, code: APIError.memoryLow, retryAfter: 60) }
+                        slots[name]?.engine = engine
+                    }
                 } catch let e as APIError { slots[name] = nil; throw e }
                 catch { slots[name] = nil; throw APIError(500, "could not load the model: \(error.localizedDescription)") }
                 return
@@ -198,9 +254,10 @@ public actor ModelPool {
 
     /// 降ろす。生成中なら取り消して、終わるのを待つ
     public func unload(_ name: String) async {
-        guard let engine = slots[name]?.engine else { return }
+        guard let slot = slots[name], slot.ready else { return }
         slots[name] = nil
-        await engine.close()
+        await slot.engine?.close()
+        await slot.embedder?.close()
         Engine.releaseMemory()
     }
 

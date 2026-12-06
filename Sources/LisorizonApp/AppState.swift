@@ -202,7 +202,7 @@ struct PendingApproval: Identifiable {
     /// Mac のメモリのこの割合以上を使うモデルは、1 つだけ動かす（最低限の保護。設定では変えない）
     static let largeShare = 0.4
     /// 大きいモデルか（ほかのモデルと並べて読み込まない）
-    func isLarge(_ m: ModelInfo) -> Bool { PoolPlanner.cost(m.gb) >= memoryGB * Self.largeShare }
+    func isLarge(_ m: ModelInfo) -> Bool { m.kind == .chat && PoolPlanner.cost(m.gb) >= memoryGB * Self.largeShare }
     var budgetGB: Double { memoryGB * Double(config.models.memoryPercent) / 100 }
     /// 大きすぎるモデルは読み込まない（スワップを防ぐ）
     func fits(_ m: ModelInfo) -> Bool { PoolPlanner.cost(m.gb) <= budgetGB }
@@ -225,7 +225,9 @@ struct PendingApproval: Identifiable {
         (decision, reading) = governor.status
         loaded = await pool.loaded
         waiting = await pool.gate.waitingCount
-        let ready = loaded.filter { !$0.loading }.map(\.name)
+        // 埋め込みのモデルは会話に使わない（API の /v1/embeddings だけ）
+        let embedding = Set(models.filter { $0.kind == .embedding }.map(\.name))
+        let ready = loaded.filter { !$0.loading && !embedding.contains($0.name) }.map(\.name)
         // しばらく使わずに降ろしたモデルは、選んだままにする（次に送ると読み込み直す）。フォルダから消えたときだけ外す
         if let c = chatModel, !models.contains(where: { $0.name == c }), !generating { chatModel = nil }
         if chatModel == nil { chatModel = ready.contains(config.chat.model ?? "") ? config.chat.model : ready.first }
@@ -336,7 +338,7 @@ struct PendingApproval: Identifiable {
         loadingName = m.name
         defer { loadingName = nil }
         await pool.setCatalog(models)
-        do { try await pool.load(m.name); if !closing { chatModel = m.name } }
+        do { try await pool.load(m.name); if !closing, m.kind == .chat { chatModel = m.name } }
         catch let e as APIError { if !closing { error = e.status == 503 ? e.message : L("モデルを読み込めませんでした：", "Could not load the model: ") + e.message } }
         catch {}
         loaded = await pool.loaded
@@ -671,7 +673,7 @@ enum ModelScanner {
                let map = (try? JSONSerialization.jsonObject(with: d) as? [String: Any])?["weight_map"] as? [String: String],
                !Set(map.values).isSubset(of: Set(weights.map(\.lastPathComponent))) { return nil }
             let bytes = weights.reduce(0) { $0 + ((try? $1.resolvingSymlinksInPath().resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
-            return ModelInfo(name: u.lastPathComponent, url: u, gb: Double(bytes) / 1_073_741_824)
+            return ModelInfo(name: u.lastPathComponent, url: u, gb: Double(bytes) / 1_073_741_824, kind: ModelKind.detect(u))
         }
         var found: [ModelInfo] = [], level = [folder]
         for _ in 0..<4 {
