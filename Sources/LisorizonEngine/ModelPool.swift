@@ -48,6 +48,8 @@ public actor ModelPool {
         public var available: @Sendable () -> Double?
         /// 空きが足りないときの知らせ（要る GB・空いている GB）
         public var lowMemory: @Sendable (Double, Double) -> String
+        /// 空きが足りないとき、使っていないプログラムを閉じて空ける（足りない GB → 空けたつもりの GB。何もしなければ 0）
+        public var reclaim: @Sendable (Double) async -> Double
         /// これ以上（GB、作業分を含む）を使う大きいモデルは、ほかのモデルと並べない。最低限の保護なので設定では変えない
         public var largeGB: Double
         /// 会話の長さの上限の決め方
@@ -57,9 +59,10 @@ public actor ModelPool {
         public init(budgetGB: Double, vision: @escaping @Sendable (String) -> Bool? = { _ in nil }, blocker: @escaping @Sendable () -> String? = { nil },
                     available: @escaping @Sendable () -> Double? = { nil },
                     lowMemory: @escaping @Sendable (Double, Double) -> String = { String(format: "not enough free memory: the model needs about %.0f GB, but %.0f GB is free", $0, $1) },
+                    reclaim: @escaping @Sendable (Double) async -> Double = { _ in 0 },
                     largeGB: Double = .infinity,
                     contextMode: ContextMode = .auto, contextTokens: Int = 16_384, growForWork: Bool = true) {
-            self.largeGB = largeGB
+            self.largeGB = largeGB; self.reclaim = reclaim
             self.budgetGB = budgetGB; self.vision = vision; self.blocker = blocker; self.available = available; self.lowMemory = lowMemory
             self.contextMode = contextMode; self.contextTokens = contextTokens; self.growForWork = growForWork
         }
@@ -229,8 +232,13 @@ public actor ModelPool {
                 for e in evict { await unload(e) }
                 if let why = policy.blocker() { throw APIError(503, why, code: APIError.memoryLow, retryAfter: 60) }
                 // 割合の上限に収まっても、ほかのアプリが使っていて本当の空きが足りなければ読み込まない（スワップを防ぐ）
-                if let free = policy.available(), PoolPlanner.cost(info.gb) + PoolPlanner.reserveGB > free + freed {
-                    throw APIError(503, policy.lowMemory(PoolPlanner.cost(info.gb) + PoolPlanner.reserveGB, free + freed), code: APIError.memoryLow, retryAfter: 60)
+                let need = PoolPlanner.cost(info.gb) + PoolPlanner.reserveGB
+                if var free = policy.available(), need > free + freed {
+                    // 使っていないプログラムを閉じて空けられれば、空いた分で読み込む
+                    if await policy.reclaim(need - free - freed) > 0, let after = policy.available() { free = after }
+                    if need > free + freed {
+                        throw APIError(503, policy.lowMemory(need, free + freed), code: APIError.memoryLow, retryAfter: 60)
+                    }
                 }
                 clock += 1
                 slots[name] = Slot(info: info, engine: nil, lastUsed: clock)

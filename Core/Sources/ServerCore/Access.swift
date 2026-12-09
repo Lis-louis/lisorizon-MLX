@@ -96,3 +96,16 @@ public struct ManageRequest: Sendable, Equatable {
         } else { model = nil }
     }
 }
+
+/// メモリを空ける頼み（POST /api/v1/memory/reclaim）。need_gb を書かなければ、登録したものを全部閉じる
+public struct ReclaimRequest: Sendable, Equatable {
+    public var needGB: Double?
+    public init(json data: Data) throws {
+        if data.isEmpty { needGB = nil; return }
+        guard let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw APIError(400, "body must be a JSON object") }
+        if let v = body["need_gb"], !(v is NSNull) {
+            guard let n = (v as? NSNumber)?.doubleValue, n.isFinite, n > 0 else { throw APIError(400, "need_gb must be a positive number") }
+            needGB = n
+        } else { needGB = nil }
+    }
+}

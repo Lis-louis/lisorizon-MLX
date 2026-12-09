@@ -34,6 +34,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public var web = Web()
     public var api = API()
     public var cli = CLI()
+    /// モデルを読み込むメモリが足りないとき、使っていないプログラムを閉じて空ける
+    public var memory = MemoryReclaim.Settings()
     /// 名前で切り替える設定のまとまり（CLI の --profile）
     public var profiles: [String: Profile] = [:]
 
@@ -149,6 +151,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         c.agent.commandTimeout = min(max(agent.commandTimeout, 5), 3600)
         c.agent.maxSteps = min(max(agent.maxSteps, 1), 100)
         if !(1024...65535).contains(api.port) { c.api.port = 8081 }
+        c.memory = memory.normalized
         return c
     }
 
@@ -164,10 +167,11 @@ public struct AppConfig: Codable, Sendable, Equatable {
         case "web": let key = web.braveKey, url = web.searxngURL; web = d.web; web.braveKey = key; web.searxngURL = url
         case "api": api = d.api
         case "cli": cli = d.cli
+        case "memory": let registered = memory.registered; memory = d.memory; memory.registered = registered
         default: break
         }
     }
-    public static let sections = ["general", "protection", "models", "chat", "agent", "web", "api", "cli"]
+    public static let sections = ["general", "protection", "models", "chat", "agent", "web", "api", "cli", "memory"]
 }
 
 /// MCP の道具をくれるプログラム（標準入出力でつなぐ）
@@ -196,6 +200,7 @@ extension AppConfig {
         web = try c.decodeIfPresent(Web.self, forKey: .web) ?? d.web
         api = try c.decodeIfPresent(API.self, forKey: .api) ?? d.api
         cli = try c.decodeIfPresent(CLI.self, forKey: .cli) ?? d.cli
+        memory = try c.decodeIfPresent(MemoryReclaim.Settings.self, forKey: .memory) ?? d.memory
         profiles = try c.decodeIfPresent([String: Profile].self, forKey: .profiles) ?? [:]
     }
 }

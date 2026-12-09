@@ -19,13 +19,19 @@ public struct ServerContext: Sendable {
     public var pull: @Sendable (String) async throws -> Void
     /// 取得の様子（status で返す。無ければ null）
     public var download: @Sendable () -> JSON
+    /// メモリの空きと、閉じてよい一覧に登録したもの（GET /api/v1/memory）
+    public var memory: @Sendable () async -> JSON
+    /// 登録したものを閉じてメモリを空ける（要る GB。nil なら登録したものを全部）
+    public var reclaim: @Sendable (Double?) async -> JSON
     public init(pool: ModelPool, pacer: @escaping @Sendable () -> any Pacer, access: @escaping @Sendable () -> (keys: [APIKey], required: Bool, autoLoad: Bool),
                 protection: @escaping @Sendable () -> JSON, version: String,
                 paused: @escaping @Sendable () -> (reason: String, retryAfter: Int)? = { nil },
                 pull: @escaping @Sendable (String) async throws -> Void = { _ in throw APIError(404, "not supported") },
-                download: @escaping @Sendable () -> JSON = { .null }) {
+                download: @escaping @Sendable () -> JSON = { .null },
+                memory: @escaping @Sendable () async -> JSON = { .null },
+                reclaim: @escaping @Sendable (Double?) async -> JSON = { _ in .null }) {
         self.pool = pool; self.pacer = pacer; self.access = access; self.protection = protection; self.version = version; self.paused = paused
-        self.pull = pull; self.download = download
+        self.pull = pull; self.download = download; self.memory = memory; self.reclaim = reclaim
     }
 }
 
@@ -173,6 +179,13 @@ public final class APIServer: @unchecked Sendable {
                 guard caller.canManage else { throw APIError(403, "this API key cannot load or unload models") }
                 if let name = try ManageRequest(json: r.body).model { await pool.unload(name) } else { await pool.unloadAll() }
                 await s.reply(200, OpenAIJSON.data(await status().any as? [String: Any] ?? [:]))
+            case ("GET", "/api/v1/memory"):
+                await s.reply(200, OpenAIJSON.data(await context.memory().any as? [String: Any] ?? [:]))
+            case ("POST", "/api/v1/memory/reclaim"):
+                // 閉じてよい一覧に登録したものだけ閉じる（つないだアプリが、ほかのアプリを閉じられないように）
+                guard caller.canManage else { throw APIError(403, "this API key cannot free memory") }
+                let req = try ReclaimRequest(json: r.body)
+                await s.reply(200, OpenAIJSON.data(await context.reclaim(req.needGB).any as? [String: Any] ?? [:]))
             default: throw APIError(404, "not found")
             }
         } catch let e as APIError { await s.reply(e.status, OpenAIJSON.error(e), retryAfter: e.retryAfter) }

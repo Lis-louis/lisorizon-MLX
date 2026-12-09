@@ -171,6 +171,17 @@ lisorizon help                         # all commands
 
 Averages of three 180-second runs on one Mac, with one model (gpt-oss 20B, 11 GB). Your results will differ.
 
+### Freeing memory
+
+When a model needs more memory than is free, lisorizon closes unused programs first and then loads it (Settings › Memory).
+
+- **Allowed to close**: items on this list are closed automatically and on API requests (a quit signal, then a force quit if they do not stop)
+- **Unused apps**: only if you turn it on, apps you have not used for a while are asked to quit normally (they ask about unsaved documents)
+- **Other apps**: only when you press Close in the list in Settings
+- **Never closed**: system items, the app in front, other users' or administrator items, lisorizon itself, and the never-close list (terminal and editor apps are on it from the start)
+
+You get a notification when something is closed.
+
 ## API
 
 Turn on **Allow other apps**, then use this address. The setting is kept the next time you open the app.
@@ -187,6 +198,8 @@ http://127.0.0.1:8081/v1
 | `GET /api/v1/status` | Protection state, each model's state, and how many requests are waiting |
 | `POST /api/v1/models/load` | Loads a model (`{"model": "name"}`) |
 | `POST /api/v1/models/unload` | Unloads a model (all models if `model` is left out) |
+| `GET /api/v1/memory` | Free memory, and the running items on the "allowed to close" list |
+| `POST /api/v1/memory/reclaim` | Closes items on the "allowed to close" list to free memory (`{"need_gb": 2}` closes only what is needed; leave it out to close them all). Never closes other apps |
 | `POST /api/v1/models/pull` | Downloads a model from Hugging Face (`{"model": "author/name"}`; progress is in `download` in the status) |
 
 ```sh

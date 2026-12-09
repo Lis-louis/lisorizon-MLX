@@ -5,13 +5,14 @@ import ServerCore
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, protection, models, chat, agent, web, api, cli
+    case general, protection, models, memory, chat, agent, web, api, cli
     var id: String { rawValue }
     var title: String {
         switch self {
         case .general: L("一般", "General")
         case .protection: L("保護", "Protection")
         case .models: L("モデル", "Models")
+        case .memory: L("メモリ", "Memory")
         case .chat: L("会話", "Chat")
         case .agent: L("エージェント", "Agent")
         case .web: "Web"
@@ -24,6 +25,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .general: "gearshape"
         case .protection: "shield.lefthalf.filled"
         case .models: "cube.transparent"
+        case .memory: "memorychip"
         case .chat: "bubble.left.and.text.bubble.right"
         case .agent: "wrench.and.screwdriver"
         case .web: "globe"
@@ -54,6 +56,7 @@ struct SettingsView: View {
                 case .general: GeneralPane(state: state)
                 case .protection: ProtectionPane(state: state)
                 case .models: ModelsPane(state: state)
+                case .memory: MemoryPane(state: state)
                 case .chat: ChatPane(state: state)
                 case .agent: AgentPane(state: state)
                 case .web: WebPane(state: state)

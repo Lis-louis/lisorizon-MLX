@@ -27,7 +27,7 @@ cat > "$A/Contents/Info.plist" <<X
 <key>CFBundleExecutable</key><string>lisorizon-MLX</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.6.0</string>
+<key>CFBundleShortVersionString</key><string>0.7.0</string>
 <key>CFBundleVersion</key><string>7</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>ja</string><string>en</string></array>

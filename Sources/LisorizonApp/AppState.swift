@@ -102,7 +102,16 @@ struct PendingApproval: Identifiable {
     /// 新しい版（無ければ nil）
     var update: Release?
     var checkingUpdate = false
-    private let launchedAt = ProcessInfo.processInfo.systemUptime
+    let launchedAt = ProcessInfo.processInfo.systemUptime
+    // MARK: メモリを空ける（Reclaim.swift）
+    /// アプリが最後に前に出た時刻（起動からの秒）
+    var appActiveAt: [Int32: Double] = [:]
+    /// 閉じるよう頼んだ時刻（閉じなかったものに、すぐ頼み直さない）
+    var reclaimAsked: [Int32: Double] = [:]
+    /// 閉じたものの記録（新しい順）
+    var reclaimLog: [String] = []
+    /// 画面に出す、いま閉じられるもの
+    var reclaimCandidates: [MemoryReclaim.Candidate] = []
     /// 使っていないモデルや、スワップしそうなときにモデルを降ろす
     private var memoryGuard = MemoryGuard(idleSeconds: 600)
     private var closing = false
@@ -142,6 +151,11 @@ struct PendingApproval: Identifiable {
         // CLI が保存した会話も一覧に出す
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { self.reloadList(); self.reloadMemory() }
+        }
+        // 使っていないアプリを見分けるため、前に出た時刻を覚える
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
+            let pid = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            MainActor.assumeIsolated { if let pid { self.appActiveAt[pid] = ProcessInfo.processInfo.systemUptime } }
         }
         Task { await self.applyLaunchArguments() }
         Task { while !Task.isCancelled { await self.tick(); try? await Task.sleep(for: .seconds(1)) } }
@@ -216,7 +230,8 @@ struct PendingApproval: Identifiable {
         }, available: { MacSensorReader.memory()?.availableGB }, lowMemory: { need, free in
             String(format: L("空いているメモリが足りないため、読み込みませんでした（要るのは約 %.0f GB、空きは %.0f GB）。ほかのアプリを閉じてから試してください。",
                              "Not enough free memory, so the model was not loaded (needs about %.0f GB, %.0f GB free). Close other apps and try again."), need, free)
-        }, largeGB: memoryGB * Self.largeShare, contextMode: config.chat.contextMode, contextTokens: config.chat.contextTokens, growForWork: config.chat.growForWork)
+        }, reclaim: { [weak self] short in await self?.autoReclaim(short) ?? 0 },
+        largeGB: memoryGB * Self.largeShare, contextMode: config.chat.contextMode, contextTokens: config.chat.contextTokens, growForWork: config.chat.growForWork)
         let pool = self.pool
         Task { await pool.setPolicy(policy) }
     }
@@ -538,7 +553,9 @@ struct PendingApproval: Identifiable {
                                                 Int(max(10, governor.settings.cooldownSeconds)))
                                     },
                                     pull: { name in try await MainActor.run { try self.pull(name) } },
-                                    download: { shared.download })
+                                    download: { shared.download },
+                                    memory: { [weak self] in await self?.memoryJSON() ?? .null },
+                                    reclaim: { [weak self] need in await self?.apiReclaim(need) ?? .null })
         let s = APIServer(port: UInt16(port), context: context)
         do { try await s.start(); server = s; serverOn = true }
         catch { self.error = L("API を始められません。ポート \(port) がほかで使われているかもしれません。", "Could not start the API. Port \(port) may be in use.") }
