@@ -392,6 +392,8 @@ public final class AgentRunner: @unchecked Sendable {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd EEEE HH:mm"; f.locale = Locale(identifier: "en_US_POSIX")
         var s = """
         You are lisorizon, a helpful assistant that runs locally on the user's Mac. \
+        Your name is written lisorizon and read りぞりぞん (Rizorizon) in Japanese: \
+        when you write your name in katakana or hiragana, use only りぞりぞん or リゾリゾン. \
         Reply in the language the user writes in. Be clear and friendly. \
         Current local time: \(f.string(from: Date())) (\(TimeZone.current.identifier)).
         """

@@ -143,11 +143,13 @@ struct Options {
         banner(session)
         if !o.rest.isEmpty { try await session.send(StoredMessage(role: "user", text: o.rest.joined(separator: " "))) }
         while true {
-            Terminal.out(Terminal.bold(session.conversation.mode == .work ? "work› " : "› "))
+            Terminal.err(Terminal.rule)
+            Terminal.out(Terminal.accent(session.conversation.mode == .work ? "work ♪" : "♪") + " ")
             guard let line = readLine() else { Terminal.out("\n"); return }
             let text = line.trimmingCharacters(in: .whitespaces)
             if text.isEmpty { continue }
-            if text.hasPrefix("/") {
+            // 「/名前」はスキル（同じ名前のコマンドより先）
+            if text.hasPrefix("/"), Skills.invoked(text, session.context.skills) == nil {
                 if try await slash(text, session) { return }
                 continue
             }
@@ -164,13 +166,20 @@ struct Options {
         }
     }
 
+    /// 起動の画面：角の丸い枠に、鈴と名前と読み、その下にモデル・モード・フォルダ・許す範囲
     static func banner(_ s: Session) {
         let c = s.conversation
-        var line = "lisorizon \(version) · \(c.model ?? "?")"
-        if c.mode == .work, let w = c.workspace { line += " · " + (w as NSString).abbreviatingWithTildeInPath }
-        line += " · " + L("許す範囲", "approval") + ": " + (c.approval ?? s.config.agent.approval).rawValue
-        Terminal.note(line)
-        Terminal.note(L("/help で使い方。Ctrl-C で返事を止める。Ctrl-D で終わる。", "/help for commands. Ctrl-C stops a reply. Ctrl-D quits."))
+        let titlePlain = "🔔 lisorizon  りぞりぞん  v\(version)"
+        let title = "🔔 " + Terminal.bold(Terminal.accent("lisorizon")) + "  " + Terminal.accent("りぞりぞん") + "  " + Terminal.gray("v\(version)")
+        var rows: [(plain: String, shown: String)] = [(titlePlain, title), ("", "")]
+        func row(_ k: String, _ v: String) { rows.append((k + "  " + v, Terminal.gray(k) + "  " + v)) }
+        row(L("モデル    ", "model   "), c.model ?? "?")
+        row(L("モード    ", "mode    "), c.mode == .work ? L("作業", "work") : L("会話", "chat"))
+        if c.mode == .work, let w = c.workspace { row(L("フォルダ  ", "folder  "), (w as NSString).abbreviatingWithTildeInPath) }
+        row(L("許す範囲  ", "approval"), (c.approval ?? s.config.agent.approval).rawValue)
+        Terminal.err(Terminal.boxed(rows, Terminal.accent))
+        Terminal.note("  " + L("/help で使い方 · / でスキル · Ctrl-C で止める · Ctrl-D で終わる", "/help for commands · / for skills · Ctrl-C stops · Ctrl-D quits"))
+        Terminal.err("")
     }
 
     /// スラッシュコマンド。終わるなら true
@@ -203,6 +212,16 @@ struct Options {
             guard let c = ConversationStore().find(arg) else { Terminal.note(L("見つかりません。/history で一覧を見てください。", "Not found. See /history.")); break }
             s.conversation = c; s.allowed = []
             Terminal.note(L("再開：", "resumed: ") + c.title)
+        case "/skills":
+            let list = s.context.skills
+            if list.isEmpty { Terminal.note(L("スキルはまだありません。アプリの設定の「スキル」で足せます。", "No skills yet. Add them in the app's Settings → Skills.")) }
+            for k in list { Terminal.err(Terminal.accent("/" + k.name) + "  " + Terminal.gray(k.description)) }
+        case "/export":
+            guard !s.conversation.messages.isEmpty else { Terminal.note(L("まだ会話がありません。", "Nothing to export yet.")); break }
+            let name = arg.isEmpty ? String((s.conversation.title.isEmpty ? "conversation" : s.conversation.title).map { "/:\\".contains($0) ? "-" : $0 }.prefix(80)) + ".md" : arg
+            let url = URL(fileURLWithPath: (name as NSString).expandingTildeInPath, relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+            try Data(s.conversation.markdown().utf8).write(to: url, options: .atomic)
+            Terminal.note(L("書き出しました：", "Exported: ") + url.path)
         case "/memory": try memoryCommand(Options(rest: arg.isEmpty ? [] : arg.split(separator: " ").map(String.init)))
         case "/attach":
             let url = URL(fileURLWithPath: (arg as NSString).expandingTildeInPath)
@@ -249,7 +268,7 @@ struct Options {
         guard let id = o.rest.first else { history(""); Terminal.note(L("lisorizon resume <番号の頭> で再開します。", "Run lisorizon resume <id prefix> to resume.")); return }
         guard let c = store.find(id) else { throw CLIError(L("会話が見つからないか、ひとつに決まりません：\(id)", "No single conversation matches: \(id)"), code: 2) }
         for m in c.messages.filter({ !$0.compacted && $0.role != "tool" }).suffix(6) where !m.text.isEmpty {
-            Terminal.err((m.role == "user" ? Terminal.bold("› ") : "") + String(m.text.prefix(500)))
+            Terminal.err((m.role == "user" ? Terminal.accent("♪ ") : Terminal.accent("❀ ")) + String(m.text.prefix(500)))
         }
         try await chat(o, mode: c.mode, resume: c)
     }
@@ -470,6 +489,8 @@ struct Options {
         /compact          会話を要約して縮める
         /history [言葉]    保存した会話の一覧
         /resume id        会話を再開する
+        /skills           スキルの一覧（「/名前 頼み」で使う）
+        /export [ファイル]  会話を Markdown で書き出す
         /memory           覚えていること
         /status           保護とモデルの様子
         /quit             終わる（Ctrl-D でも）
@@ -484,6 +505,8 @@ struct Options {
         /compact          summarize and shorten the conversation
         /history [WORDS]  list saved conversations
         /resume ID        resume a conversation
+        /skills           list skills (use one with “/name request”)
+        /export [FILE]    export the conversation as Markdown
         /memory           saved memory
         /status           protection and model status
         /quit             quit (or Ctrl-D)

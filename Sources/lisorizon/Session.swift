@@ -2,7 +2,7 @@ import AgentCore
 import Foundation
 import ServerCore
 
-/// 端末でのエージェントの知らせ方と、許可のたずね方
+/// 端末でのエージェントの知らせ方と、許可のたずね方（鈴の見た目。Windows 版と同じ）
 final class CLIHost: AgentHost, @unchecked Sendable {
     let showThinking: Bool
     /// たずねられないとき（端末が無い）にどうするか
@@ -12,9 +12,21 @@ final class CLIHost: AgentHost, @unchecked Sendable {
     private var thinking = false
     private var wroteText = false
     private var toldNoTTY = false
+    private var spinner: Spinner?
 
     init(showThinking: Bool, interactive: Bool, quiet: Bool = false) {
         self.showThinking = showThinking; self.interactive = interactive; self.quiet = quiet
+    }
+
+    /// 「書く：card.txt」を「書く(card.txt)」にする
+    static func toolTitle(_ summary: String) -> String {
+        let parts = summary.components(separatedBy: "：").count > 1 ? summary.split(separator: "：", maxSplits: 1).map(String.init)
+            : summary.components(separatedBy: ": ").count > 1 ? summary.components(separatedBy: ": ") : [summary]
+        if parts.count >= 2 {
+            let what = parts.dropFirst().joined(separator: ": ").trimmingCharacters(in: .whitespaces)
+            if !what.isEmpty { return Terminal.bold(parts[0].trimmingCharacters(in: .whitespaces)) + Terminal.gray("(" + Terminal.fit(what, 70) + ")") }
+        }
+        return Terminal.bold(summary)
     }
 
     func approve(_ r: ApprovalRequest) async -> ApprovalDecision {
@@ -24,20 +36,26 @@ final class CLIHost: AgentHost, @unchecked Sendable {
             return .deny
         }
         endLine()
-        Terminal.err(Terminal.yellow("? ") + Terminal.bold(r.summary))
+        let head = L("🔔 許可が必要です", "🔔 Permission needed")
+        let what = Terminal.fit(r.summary, Terminal.width - 8)
+        Terminal.err(Terminal.boxed([(head, Terminal.bold(Terminal.yellow(head))), (what, what)], Terminal.yellow))
         if let d = r.detail, !d.isEmpty {
             let lines = d.components(separatedBy: "\n")
             let shown = lines.prefix(60).joined(separator: "\n")
-            Terminal.err(d.hasPrefix("--- ") ? Terminal.diff(shown) : Terminal.dim(shown))
-            if lines.count > 60 { Terminal.err(Terminal.dim("… (\(lines.count - 60) more lines)")) }
+            let body = d.hasPrefix("--- ") ? Terminal.diff(shown) : Terminal.gray(shown)
+            Terminal.err(body.components(separatedBy: "\n").map { "  " + $0 }.joined(separator: "\n"))
+            if lines.count > 60 { Terminal.err(Terminal.gray("  … (\(lines.count - 60) more lines)")) }
         }
-        let options = r.risk == .memory ? L("[y] 許す  [n] 断る", "[y] allow  [n] deny") : L("[y] 許す  [a] この会話では許す  [n] 断る", "[y] allow  [a] allow for this session  [n] deny")
+        let memory = r.risk == .memory
+        Terminal.err("  " + Terminal.accent("1.") + " " + L("はい", "Yes"))
+        if !memory { Terminal.err("  " + Terminal.accent("2.") + " " + L("はい、この会話ではもう聞かない", "Yes, and don't ask again in this session")) }
+        Terminal.err("  " + Terminal.accent(memory ? "2." : "3.") + " " + L("いいえ", "No"))
         while true {
-            guard let a = Terminal.ask(Terminal.dim(options) + " ")?.trimmingCharacters(in: .whitespaces).lowercased() else { return .deny }
-            switch a {
-            case "y", "yes", "はい": return .allow
-            case "a", "always": if r.risk != .memory { return .allowForConversation }
-            case "n", "no", "", "いいえ": return .deny
+            guard let a = Terminal.askInline(Terminal.accent("❯") + " ")?.trimmingCharacters(in: .whitespaces).lowercased() else { return .deny }
+            switch (a, memory) {
+            case ("1", _), ("y", _), ("yes", _), ("はい", _): return .allow
+            case ("2", false), ("a", false), ("always", false): return .allowForConversation
+            case ("3", false), ("2", true), ("n", _), ("no", _), ("", _), ("いいえ", _): return .deny
             default: break
             }
         }
@@ -45,36 +63,80 @@ final class CLIHost: AgentHost, @unchecked Sendable {
 
     func handle(_ e: AgentEvent) async {
         guard !quiet else { return }
-        lock.withLock {
-            switch e {
-            case .delta(let text, let th):
-                if !th.isEmpty, showThinking {
-                    if !thinking { Terminal.out(Terminal.dim("[" + L("考え中", "thinking") + "] ")); thinking = true }
-                    Terminal.out(Terminal.dim(th))
+        switch e {
+        case .status(.thinking): spin(L("考えています…", "Thinking…"))
+        case .status(.runningTool(let s)): endLine(); spin(Terminal.fit(s, 60) + "…")
+        case .status(.waitingApproval): stopSpinner()
+        case .status(.compacting): endLine(); spin(L("会話を要約して縮めています…", "Summarizing earlier messages…"))
+        case .delta(let text, let th):
+            if !th.isEmpty, showThinking {
+                stopSpinner()
+                lock.withLock {
+                    if !thinking { Terminal.out(Terminal.gray("∘") + " "); thinking = true }
+                    Terminal.out(Terminal.gray(th.replacingOccurrences(of: "\n", with: "\n  ")))
                 }
-                if !text.isEmpty {
-                    if thinking { Terminal.out("\n"); thinking = false }
-                    Terminal.out(text); wroteText = true
-                }
-            case .append(let m) where m.role == "tool":
-                endLineLocked()
-                let mark = m.toolUse?.status == .done ? Terminal.green("•") : m.toolUse?.status == .denied ? Terminal.yellow("✗") : Terminal.red("!")
-                Terminal.err("\(mark) \(m.toolUse?.summary ?? m.toolName ?? "")")
-                if let d = m.toolUse?.diff, !d.isEmpty, m.toolUse?.status == .done {
-                    let lines = d.components(separatedBy: "\n")
-                    Terminal.err(Terminal.diff(lines.prefix(30).joined(separator: "\n")) + (lines.count > 30 ? Terminal.dim("\n… (\(lines.count - 30) more lines)") : ""))
-                }
-                if m.toolUse?.status == .failed { Terminal.err(Terminal.dim(String(m.text.prefix(300)))) }
-            case .status(.compacting):
-                endLineLocked(); Terminal.note(L("（会話を要約して縮めています…）", "(summarizing earlier messages…)"))
-            default: break
             }
+            if !text.isEmpty {
+                stopSpinner()
+                lock.withLock {
+                    if thinking { Terminal.out("\n\n"); thinking = false }
+                    if !wroteText {
+                        Terminal.out(Terminal.accent("❀") + " ")
+                        wroteText = true
+                        var t = Substring(text)
+                        while t.first == "\n" { t = t.dropFirst() }
+                        Terminal.out(t.replacingOccurrences(of: "\n", with: "\n  "))
+                    } else {
+                        Terminal.out(text.replacingOccurrences(of: "\n", with: "\n  "))
+                    }
+                }
+            }
+        case .append(let m) where m.role == "tool":
+            endLine()
+            let status = m.toolUse?.status
+            let dot = status == .done ? Terminal.green("●") : status == .denied ? Terminal.yellow("●") : Terminal.red("●")
+            Terminal.err(dot + " " + Self.toolTitle(m.toolUse?.summary ?? m.toolName ?? ""))
+            let corner = Terminal.gray("  ╰─ "), pad = "     "
+            if m.toolName == "update_plan", status == .done {
+                let rows = UpdatePlanTool.parse(m.text).map { r in
+                    r.mark == "x" ? Terminal.gray("☒ " + r.step) : r.mark == ">" ? Terminal.bold("☐ " + r.step) : "☐ " + r.step
+                }
+                for (i, r) in rows.enumerated() { Terminal.err((i == 0 ? corner : pad) + r) }
+            } else if let d = m.toolUse?.diff, !d.isEmpty, status == .done {
+                Terminal.err(corner + Terminal.gray(m.text.components(separatedBy: "\n").first ?? ""))
+                let lines = d.components(separatedBy: "\n").filter { !$0.hasPrefix("---") && !$0.hasPrefix("+++") }
+                Terminal.err(Terminal.diff(lines.prefix(30).joined(separator: "\n")).components(separatedBy: "\n").map { pad + $0 }.joined(separator: "\n"))
+                if lines.count > 30 { Terminal.err(Terminal.gray(pad + "… (\(lines.count - 30) more lines)")) }
+            } else {
+                let lines = m.text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+                let first = lines.first.map { Terminal.fit($0.trimmingCharacters(in: .whitespaces), Terminal.width - 10) } ?? ""
+                let more = lines.count > 1 ? Terminal.gray(" … +\(lines.count - 1) " + L("行", "lines")) : ""
+                Terminal.err(corner + (status == .done ? Terminal.gray(first) : Terminal.red(first)) + more)
+            }
+            Terminal.err("")
+        default: break
         }
     }
 
-    func endLine() { lock.withLock { endLineLocked() } }
-    private func endLineLocked() {
-        if thinking || wroteText { Terminal.out("\n"); thinking = false; wroteText = false }
+    private func spin(_ label: String) {
+        guard !quiet, interactive else { return }
+        let busy = lock.withLock { thinking || wroteText }
+        guard !busy else { return }
+        stopSpinner()
+        let s = Spinner.start(label)
+        lock.withLock { spinner = s }
+    }
+
+    private func stopSpinner() {
+        let s = lock.withLock { defer { spinner = nil }; return spinner }
+        s?.stop()
+    }
+
+    func endLine() {
+        stopSpinner()
+        lock.withLock {
+            if thinking || wroteText { Terminal.out("\n"); thinking = false; wroteText = false }
+        }
     }
 }
 
@@ -96,13 +158,19 @@ final class Session: @unchecked Sendable {
     }
 
     var context: ToolContext {
-        ToolContext(mode: conversation.mode, workspace: conversation.workspace.map { URL(fileURLWithPath: $0) },
-                    folders: config.agent.folders.map { URL(fileURLWithPath: $0) }, config: config, memory: config.chat.memory ? memory : nil)
+        let w = conversation.workspace.map { URL(fileURLWithPath: $0) }
+        return ToolContext(mode: conversation.mode, workspace: w, folders: config.agent.folders.map { URL(fileURLWithPath: $0) }, config: config,
+                           memory: config.chat.memory ? memory : nil, skills: Skills.enabled(config, workspace: conversation.mode == .work ? w : nil),
+                           project: conversation.project.flatMap { id in config.projects.first { $0.id == id } })
     }
 
     /// 1 つの発言を送って、答え終わるまで待つ。Ctrl-C で止める
     func send(_ message: StoredMessage) async throws {
-        let ctx = context
+        var message = message
+        var ctx = context
+        // 「/名前」ならスキルの手順書を添える
+        if message.role == "user", message.skill == nil { _ = try Skills.attach(&message, ctx.skills) }
+        if message.role == "user" { ctx.checkpoint = Checkpoints.Recorder(conversation: conversation.id, turn: message.id) }
         let useTools = conversation.tools ?? config.agent.tools
         let mcpTools = useTools ? await mcp.tools(for: config.agent.mcp) : []
         for (name, p) in await mcp.problems { Terminal.note("MCP \(name): \(p)") }

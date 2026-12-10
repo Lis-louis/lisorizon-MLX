@@ -211,6 +211,8 @@ private func write(_ dir: URL, _ text: String) throws {
         let ctx = ToolContext(mode: .chat, workspace: nil, folders: [], config: AppConfig(), memory: nil, project: p)
         let r = AgentRunner(client: FakeModel([]), tools: [], context: ctx, host: FakeHost(.deny, Conversation()))
         #expect(r.system(Conversation()).contains("Answer as a gardener."))
+        // 名前の読み（Windows 版と同じ一文）
+        #expect(r.system(Conversation()).contains("read りぞりぞん (Rizorizon)"))
     }
 
     @Test func markdownHasTurnsAndTools() {
@@ -232,5 +234,43 @@ private func write(_ dir: URL, _ text: String) throws {
         if case .object(var o) = json { o["project"] = nil; json = .object(o) }
         let back = try JSONDecoder().decode(Conversation.self, from: Data(json.text.utf8))
         #expect(back.project == nil && back.messages.first?.skill == nil)
+    }
+}
+
+@Suite struct MarkdownBlockTests {
+    @Test func splitsBlocks() {
+        let md = """
+        # Title
+        Some **bold** text
+        still the same paragraph
+
+        | Name | Age |
+        |:-----|----:|
+        | A \\| B | 3 |
+        | C |
+
+        ```swift
+        let x = 1
+        ```
+        ---
+        tail
+        """
+        let b = MarkdownBlock.parse(md)
+        #expect(b == [
+            .heading(level: 1, text: "Title"),
+            .text("Some **bold** text\nstill the same paragraph"),
+            .table([["Name", "Age"], ["A | B", "3"], ["C", ""]]),
+            .code(language: "swift", code: "let x = 1"),
+            .rule,
+            .text("tail"),
+        ])
+    }
+
+    @Test func unfinishedCodeAndPlainPipes() {
+        #expect(MarkdownBlock.parse("look:\n```\nhalf") == [.text("look:"), .code(language: "", code: "half")])
+        // 区切りの行が無ければ表ではない
+        #expect(MarkdownBlock.parse("| just a pipe |") == [.text("| just a pipe |")])
+        #expect(MarkdownBlock.parse("#hashtag") == [.text("#hashtag")])
+        #expect(MarkdownBlock.parse("- a\n- b") == [.text("- a\n- b")])
     }
 }

@@ -108,4 +108,105 @@ enum Terminal {
         return String(decoding: line, as: UTF8.self)
     }
     static var hasTTY: Bool { interactive || FileHandle(forReadingAtPath: "/dev/tty") != nil }
+
+    /// 同じ行で 1 行読む（印のすぐ後ろに打つ）
+    static func askInline(_ prompt: String) -> String? {
+        FileHandle.standardError.write(Data(prompt.utf8))
+        if interactive { return readLine() }
+        guard let tty = FileHandle(forReadingAtPath: "/dev/tty") else { return nil }
+        var line = Data()
+        while true {
+            let d = tty.readData(ofLength: 1)
+            if d.isEmpty || d == Data([0x0A]) { break }
+            line.append(d)
+        }
+        return String(decoding: line, as: UTF8.self)
+    }
+
+    // MARK: 見た目（枠・線・アクセントの色・鈴のくるくる。Windows 版と同じ）
+
+    /// lisorizon の色（青紫）
+    static func accent(_ s: String) -> String { paint(s, "38;2;125;135;255") }
+    static func gray(_ s: String) -> String { paint(s, "38;2;140;140;150") }
+
+    /// 端末の幅（分からなければ 80）
+    static var width: Int {
+        var w = winsize()
+        if ioctl(2, TIOCGWINSZ, &w) == 0, w.ws_col >= 20 { return Int(w.ws_col) }
+        if let c = ProcessInfo.processInfo.environment["COLUMNS"].flatMap(Int.init), c >= 20 { return c }
+        return 80
+    }
+
+    /// 表示の幅（全角は 2）
+    static func cols(_ s: String) -> Int {
+        s.unicodeScalars.reduce(0) { n, c in
+            let u = c.value
+            if (0x300...0x36F).contains(u) || u == 0xFE0F || u == 0x200D { return n }
+            let wide = (0x1100...0x115F).contains(u) || (0x2E80...0xA4CF).contains(u) || (0xAC00...0xD7A3).contains(u) || (0xF900...0xFAFF).contains(u)
+                || (0xFE30...0xFE4F).contains(u) || (0xFF00...0xFF60).contains(u) || (0xFFE0...0xFFE6).contains(u) || (0x1F300...0x1FAFF).contains(u)
+            return n + (wide ? 2 : 1)
+        }
+    }
+
+    /// 幅に収まるように切る
+    static func fit(_ s: String, _ max: Int) -> String {
+        guard cols(s) > max else { return s }
+        var out = "", w = 0
+        for c in s {
+            let cw = cols(String(c))
+            if w + cw + 1 > max { break }
+            out.append(c); w += cw
+        }
+        return out + "…"
+    }
+
+    /// 角の丸い枠（行は、色をつける前の文と、つけた後の文の組）
+    static func boxed(_ lines: [(plain: String, shown: String)], _ color: (String) -> String) -> String {
+        let inner = min(max(lines.map { cols($0.plain) }.max() ?? 0, 20), max(width - 4, 20))
+        var s = color("╭" + String(repeating: "─", count: inner + 2) + "╮") + "\n"
+        for l in lines {
+            var plain = l.plain, shown = l.shown
+            if cols(plain) > inner { plain = fit(plain, inner); shown = plain }
+            s += color("│") + " " + shown + String(repeating: " ", count: max(0, inner - cols(plain))) + " " + color("│") + "\n"
+        }
+        return s + color("╰" + String(repeating: "─", count: inner + 2) + "╯")
+    }
+
+    /// 端末いっぱいの細い線
+    static var rule: String { gray(String(repeating: "─", count: max(width - 1, 1))) }
+}
+
+/// 考えている間に回す印：鈴が鳴って、音が広がる
+final class Spinner: @unchecked Sendable {
+    static let frames = ["🔔     ", "🔔 ·   ", "🔔 ·∘  ", "🔔 ·∘○ ", "🔔  ∘○ ", "🔔   ○ ", "🔔     ", "🔔     "]
+    private let lock = NSLock()
+    private var stopped = false
+    private let done = DispatchSemaphore(value: 0)
+
+    /// 色が使えない（NO_COLOR・パイプ）ときは出さない
+    static func start(_ label: String) -> Spinner? {
+        guard Terminal.color else { return nil }
+        let s = Spinner()
+        Thread.detachNewThread {
+            let t0 = Date()
+            var i = 0
+            while !s.lock.withLock({ s.stopped }) {
+                let secs = Int(Date().timeIntervalSince(t0))
+                let line = "\r\u{1B}[2K" + frames[i % frames.count] + " " + Terminal.accent(label) + " "
+                    + Terminal.gray("(\(secs)s · " + L("Ctrl-C で止める", "Ctrl-C to stop") + ")")
+                FileHandle.standardError.write(Data(line.utf8))
+                i += 1
+                Thread.sleep(forTimeInterval: 0.12)
+            }
+            FileHandle.standardError.write(Data("\r\u{1B}[2K".utf8))
+            s.done.signal()
+        }
+        return s
+    }
+
+    /// 止めて、行を消す（消し終わるまで待つ）
+    func stop() {
+        let first = lock.withLock { defer { stopped = true }; return !stopped }
+        if first { done.wait() }
+    }
 }

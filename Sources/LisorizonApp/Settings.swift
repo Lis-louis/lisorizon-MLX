@@ -5,7 +5,7 @@ import ServerCore
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, protection, models, memory, chat, agent, web, api, cli
+    case general, protection, models, memory, chat, agent, skills, schedules, web, api, cli
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -15,6 +15,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .memory: L("メモリ", "Memory")
         case .chat: L("会話", "Chat")
         case .agent: L("エージェント", "Agent")
+        case .skills: L("スキル", "Skills")
+        case .schedules: L("定期実行", "Schedules")
         case .web: "Web"
         case .api: "API"
         case .cli: "CLI"
@@ -28,13 +30,15 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .memory: "memorychip"
         case .chat: "bubble.left.and.text.bubble.right"
         case .agent: "wrench.and.screwdriver"
+        case .skills: "book.pages"
+        case .schedules: "alarm"
         case .web: "globe"
         case .api: "point.3.connected.trianglepath.dotted"
         case .cli: "terminal"
         }
     }
     /// 「おすすめに戻す」で戻す設定のまとまり
-    var section: String? { self == .cli ? "cli" : self == .api ? "api" : rawValue }
+    var section: String? { self == .schedules ? nil : rawValue }
 }
 
 struct SettingsView: View {
@@ -45,7 +49,7 @@ struct SettingsView: View {
                 page(tab).tabItem { Label(tab.title, systemImage: tab.icon) }.tag(tab)
             }
         }
-        .frame(width: 640, height: 600)
+        .frame(width: 760, height: 600)
         .tint(Look.accent)
     }
 
@@ -59,6 +63,8 @@ struct SettingsView: View {
                 case .memory: MemoryPane(state: state)
                 case .chat: ChatPane(state: state)
                 case .agent: AgentPane(state: state)
+                case .skills: SkillsPane(state: state)
+                case .schedules: SchedulesPane(state: state)
                 case .web: WebPane(state: state)
                 case .api: APIPane(state: state)
                 case .cli: CLIPane(state: state)
@@ -75,7 +81,6 @@ struct SettingsView: View {
     }
 }
 
-private func note(_ t: String) -> some View { Text(t).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 
 struct GeneralPane: View {
     @Bindable var state: AppState
@@ -203,9 +208,8 @@ struct ChatPane: View {
 
 struct AgentPane: View {
     @Bindable var state: AppState
-    @State private var mcpName = ""
-    @State private var mcpCommand = ""
-    @State private var mcpArgs = ""
+    @State private var mcpEditing: MCPServer?
+    @State private var mcpNew = false
     var body: some View {
         Section(L("道具", "Tools")) {
             Toggle(L("会話で道具を使う", "Use tools in chats"), isOn: $state.config.agent.tools)
@@ -242,28 +246,34 @@ struct AgentPane: View {
                     Toggle(isOn: Binding(get: { state.config.agent.mcp[i].enabled }, set: { state.config.agent.mcp[i].enabled = $0 })) {
                         VStack(alignment: .leading) {
                             Text(s.name)
-                            Text(([s.command] + s.args).joined(separator: " ")).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                            Text(s.httpURL ?? ([s.command] + s.args).joined(separator: " ")).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
                             if let p = state.mcpProblems[s.name] { Text(p).font(.caption).foregroundStyle(Look.pink).lineLimit(2) }
                         }
                     }
+                    Button { mcpNew = false; mcpEditing = s } label: { Image(systemName: "pencil") }.buttonStyle(.plain).accessibilityLabel(L("直す", "Edit"))
                     Button { state.config.agent.mcp.remove(at: i) } label: { Image(systemName: "trash") }.buttonStyle(.plain).accessibilityLabel(L("消す", "Delete"))
                 }
             }
-            HStack {
-                TextField(L("名前", "Name"), text: $mcpName).frame(width: 90)
-                TextField(L("コマンド（例：npx）", "Command (e.g. npx)"), text: $mcpCommand).frame(width: 130)
-                TextField(L("引数（空白で区切る）", "Arguments (space-separated)"), text: $mcpArgs)
-                Button(L("足す", "Add")) {
-                    let name = mcpName.trimmingCharacters(in: .whitespaces)
-                    guard !name.isEmpty, !mcpCommand.isEmpty, !state.config.agent.mcp.contains(where: { $0.name == name }) else { return }
-                    state.config.agent.mcp.append(MCPServer(name: name, command: mcpCommand, args: mcpArgs.split(separator: " ").map(String.init)))
-                    mcpName = ""; mcpCommand = ""; mcpArgs = ""
-                }
-            }
+            Button(L("MCP を足す…", "Add MCP server…")) { mcpNew = true; mcpEditing = MCPServer(name: "") }
             note(L("MCP のプログラムは、あなたの Mac で囲いなしに動きます。信頼できるものだけを足してください。読むだけと示された道具以外は、使う前にたずねます。",
                    "MCP programs run on your Mac without a sandbox. Add only ones you trust. Tools not marked read-only ask before use."))
+            note(L("住所（HTTP）でつなぐ MCP には、頼みの中身がその住所へ送られます。", "For an MCP server reached by address (HTTP), requests are sent to that address."))
         }
+        .sheet(item: Binding(get: { mcpEditing.map(MCPBox.init) }, set: { mcpEditing = $0?.server })) { box in
+            let old = box.server.name
+            MCPEditor(server: box.server, isNew: mcpNew, taken: state.config.agent.mcp.map(\.name).filter { mcpNew || $0 != old }) { saved in
+                if !mcpNew, let i = state.config.agent.mcp.firstIndex(where: { $0.name == old }) { state.config.agent.mcp[i] = saved }
+                else { state.config.agent.mcp.append(saved) }
+            }
+        }
+        HooksSection(state: state)
     }
+}
+
+/// シートに渡すため（MCPServer は名前で見分ける）
+private struct MCPBox: Identifiable {
+    let server: MCPServer
+    var id: String { "mcp-" + server.name }
 }
 
 struct WebPane: View {

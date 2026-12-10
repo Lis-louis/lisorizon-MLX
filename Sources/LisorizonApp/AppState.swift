@@ -87,7 +87,14 @@ struct PendingApproval: Identifiable {
     var memoryItems: [MemoryItem] = []
     var mcpProblems: [String: String] = [:]
     /// 会話ごとの「この会話では許す」
-    private var allowed: [UUID: Set<String>] = [:]
+    var allowed: [UUID: Set<String>] = [:]
+    /// 使えるスキル（利用者のものと、いまの作業フォルダのもの）
+    var skills: [Skill] = []
+    /// いまの会話で、ファイルの控えがある頼み（発言の id）
+    var checkpointTurns: Set<UUID> = []
+    /// 定期実行の様子（画面に出す）
+    var scheduleNote: [UUID: String] = [:]
+    var lastScheduleCheck = Date.distantPast
 
     let pool: ModelPool
     let store = ConversationStore()
@@ -96,7 +103,7 @@ struct PendingApproval: Identifiable {
     private let shared = Shared()
     private let governor: Governor
     private var server: APIServer?
-    private var job: Task<Void, Never>?
+    var job: Task<Void, Never>?
     private var downloadJob: Task<Void, Never>?
     private var swapHaltSince: Date?
     /// 新しい版（無ければ nil）
@@ -142,6 +149,7 @@ struct PendingApproval: Identifiable {
         refresh()
         reloadList()
         memoryItems = memory.items
+        refreshSkills()
         watchConfig()
         if openAtLogin { LoginItem.set(true) }   // アプリを動かしたときに場所を直す
         // CLI の「lisorizon serve」：API を始める
@@ -240,6 +248,7 @@ struct PendingApproval: Identifiable {
         (decision, reading) = governor.status
         loaded = await pool.loaded
         waiting = await pool.gate.waitingCount
+        if Date().timeIntervalSince(lastScheduleCheck) >= 20 { lastScheduleCheck = Date(); checkSchedules() }
         // 埋め込みのモデルは会話に使わない（API の /v1/embeddings だけ）
         let embedding = Set(models.filter { $0.kind == .embedding }.map(\.name))
         let ready = loaded.filter { !$0.loading && !embedding.contains($0.name) }.map(\.name)
@@ -373,21 +382,28 @@ struct PendingApproval: Identifiable {
 
     func reloadList() { conversations = store.list(query: query) }
 
-    func newConversation(_ mode: ConversationMode, workspace: URL? = nil) {
+    func newConversation(_ mode: ConversationMode, workspace: URL? = nil, project: UUID? = nil) {
         guard !generating else { return }
         current = Conversation(mode: mode, model: chatModel, workspace: workspace?.path)
-        usage = nil; attachments = []
+        current.project = project
+        // プロジェクトのモデルが読み込んであれば、それに切り替える
+        if let m = self.project(project)?.model, loaded.contains(where: { $0.name == m && !$0.loading }) { chatModel = m; current.model = m }
+        usage = nil; attachments = []; checkpointTurns = []
+        refreshSkills()
     }
 
     func open(_ id: UUID) {
         guard !generating, id != current.id, let c = store.load(id) else { return }
         current = c; usage = nil; attachments = []
         if let m = c.model, loaded.contains(where: { $0.name == m && !$0.loading }) { chatModel = m }
+        checkpointTurns = Set(Checkpoints.turns(c.id))
+        refreshSkills()
     }
 
     func delete(_ id: UUID) {
         guard !(generating && id == current.id) else { return }
         store.delete(id)
+        Checkpoints.deleteAll(id)
         allowed[id] = nil
         if current.id == id { current = Conversation(mode: current.mode, model: chatModel) }
         reloadList()
@@ -400,7 +416,7 @@ struct PendingApproval: Identifiable {
         else if var c = store.load(id) { c.title = t; save(c) }
     }
 
-    private func save(_ c: Conversation) {
+    func save(_ c: Conversation) {
         guard config.chat.saveHistory, !c.messages.isEmpty else { return }
         try? store.save(c)
         reloadList()
@@ -411,6 +427,7 @@ struct PendingApproval: Identifiable {
         guard !generating else { return }
         current.workspace = url.path
         if !current.messages.isEmpty { save(current) }
+        refreshSkills()
     }
 
     func attach(_ urls: [URL]) {
@@ -423,7 +440,10 @@ struct PendingApproval: Identifiable {
     func send(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !generating, !text.isEmpty || !attachments.isEmpty else { return }
-        run(StoredMessage(role: "user", text: text, attachments: attachments))
+        var m = StoredMessage(role: "user", text: text, attachments: attachments)
+        // 「/名前」ならスキルの手順書を添える
+        do { _ = try Skills.attach(&m, toolContext(current).skills) } catch { self.error = "\(error)"; return }
+        run(m)
         attachments = []
     }
 
@@ -457,21 +477,26 @@ struct PendingApproval: Identifiable {
         }
     }
 
-    private var client: LocalModelClient {
+    var client: LocalModelClient {
         let governor = self.governor
         return LocalModelClient(pool: pool, pacer: { GovernorPacer(governor) })
     }
 
     func toolContext(_ c: Conversation) -> ToolContext {
-        ToolContext(mode: c.mode, workspace: c.workspace.map { URL(fileURLWithPath: $0) },
-                    folders: config.agent.folders.map { URL(fileURLWithPath: $0) }, config: config, memory: config.chat.memory ? memory : nil)
+        let w = c.workspace.map { URL(fileURLWithPath: $0) }
+        return ToolContext(mode: c.mode, workspace: w, folders: config.agent.folders.map { URL(fileURLWithPath: $0) }, config: config,
+                           memory: config.chat.memory ? memory : nil, skills: Skills.enabled(config, workspace: c.mode == .work ? w : nil),
+                           project: project(c.project))
     }
 
-    private func run(_ message: StoredMessage) {
+    func run(_ message: StoredMessage) {
         guard let model = chatModel else { error = L("先にモデルを選んでください。", "Choose a model first."); return }
         if current.mode == .work, current.workspace == nil { error = L("先に作業フォルダを選んでください。", "Choose a work folder first."); return }
         current.model = model
-        let start = current, ctx = toolContext(start), cfg = config
+        let start = current, cfg = config
+        var ctx = toolContext(start)
+        // 頼みごとに、道具で変えるファイルの控えを取る（あとで戻せるように）
+        if message.role == "user" { ctx.checkpoint = Checkpoints.Recorder(conversation: start.id, turn: message.id) }
         let useTools = start.tools ?? cfg.agent.tools
         generating = true; speed = nil; status = .thinking
         let host = AppHost(self, start.id), client = self.client, mcp = self.mcp
@@ -494,6 +519,7 @@ struct PendingApproval: Identifiable {
                 }
             }
             allowed[start.id] = runner.allowed
+            if current.id == start.id { checkpointTurns = Set(Checkpoints.turns(start.id)) }
             generating = false; status = .idle
             if let a = approval { approval = nil; a.answer.resume(returning: .deny) }
         }

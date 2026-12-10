@@ -14,17 +14,19 @@ struct MainView: View {
     @State private var renaming: ConversationHeader?
     @State private var newTitle = ""
     @State private var dropping = false
+    @State private var editingProject: Project?
     @FocusState private var writing: Bool
 
     var body: some View {
         NavigationSplitView {
-            Sidebar(state: state, showModels: $showModels, licenses: $licenses, renaming: $renaming, newTitle: $newTitle, writing: $writing)
+            Sidebar(state: state, showModels: $showModels, licenses: $licenses, renaming: $renaming, newTitle: $newTitle, editingProject: $editingProject, writing: $writing)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 340)
         } detail: {
             chat
         }
         .tint(Look.accent)
         .sheet(isPresented: $showModels) { ModelsSheet(state: state) }
+        .sheet(item: $editingProject) { ProjectEditor(state: state, project: $0) }
         .alert(L("お知らせ", "Notice"), isPresented: Binding(get: { state.error != nil }, set: { if !$0 { state.error = nil } })) {
             Button("OK") { state.error = nil }
         } message: { Text(state.error ?? "") }
@@ -42,7 +44,7 @@ struct MainView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
                     if let s = state.current.summary, !s.isEmpty { SummaryCard(summary: s) }
-                    ForEach(state.current.messages.filter { !$0.compacted }) { MessageView(message: $0).id($0.id) }
+                    ForEach(state.current.messages.filter { !$0.compacted }) { MessageView(message: $0, actions: actions).id($0.id) }
                     if state.generating { StatusLine(state: state).id("status") }
                 }
                 .frame(maxWidth: 720)
@@ -56,6 +58,8 @@ struct MainView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 10) {
                 if let a = state.approval { ApprovalCard(pending: a) { state.answer($0) } }
+                PlanBar(state: state)
+                SkillSuggestions(skills: state.toolContext(state.current).skills, draft: draft) { draft = "/\($0.name) "; writing = true }
                 composer
             }
             .frame(maxWidth: 760)
@@ -81,12 +85,19 @@ struct MainView: View {
         }
     }
 
+    private var actions: MessageActions {
+        MessageActions(enabled: !state.generating, hasFiles: { state.hasCheckpoints(from: $0) },
+                       resend: { state.rewind($0, text: $1, restore: $2) }, restore: { state.restoreFiles($0) })
+    }
+
     private var title: String {
         state.current.title.isEmpty ? (state.current.mode == .work ? L("新しい作業", "New Work Session") : L("新しい会話", "New Chat")) : state.current.title
     }
     private var subtitle: String {
-        guard state.current.mode == .work else { return "" }
-        return state.current.workspace.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? L("作業フォルダが決まっていません", "No work folder")
+        let project = state.project(state.current.project).map { "▸ " + $0.name }
+        guard state.current.mode == .work else { return project ?? "" }
+        let w = state.current.workspace.map { ($0 as NSString).abbreviatingWithTildeInPath } ?? L("作業フォルダが決まっていません", "No work folder")
+        return [project, w].compactMap { $0 }.joined(separator: "  ")
     }
 
     private func scrollDown(_ proxy: ScrollViewProxy) {
@@ -117,6 +128,17 @@ struct MainView: View {
                 Divider()
                 Button(L("会話を今すぐ要約して縮める", "Summarize and Shorten Now")) { state.compactNow() }
                     .disabled(state.generating || state.current.messages.filter { !$0.compacted }.count <= 2)
+                Divider()
+                Menu(L("プロジェクトに入れる", "Move to Project")) {
+                    Picker(L("プロジェクト", "Project"), selection: Binding(get: { state.current.project }, set: { state.move(state.current.id, to: $0) })) {
+                        Text(L("プロジェクトなし", "No project")).tag(UUID?.none)
+                        ForEach(state.config.projects) { Text($0.name).tag(Optional($0.id)) }
+                    }.pickerStyle(.inline)
+                }.disabled(state.generating || state.config.projects.isEmpty)
+                Menu(L("会話を書き出す", "Export Conversation")) {
+                    Button(L("Markdown で書き出す…", "Export as Markdown…")) { state.exportMarkdown() }
+                    Button(L("Markdown をコピー", "Copy as Markdown")) { state.copyMarkdown() }
+                }.disabled(state.current.messages.isEmpty)
             } label: { Label(L("この会話の設定", "Options"), systemImage: "ellipsis.circle") }
             .help(L("この会話の設定", "Options for this conversation"))
         }
@@ -201,9 +223,13 @@ struct MainView: View {
                 Button { pickFiles() } label: { Image(systemName: "plus").font(.system(size: 15, weight: .medium)).frame(width: 26, height: 26) }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                     .help(L("ファイルを添える（文・PDF・画像）", "Attach files (text, PDF, images)")).accessibilityLabel(L("ファイルを添える", "Attach files"))
-                TextField(state.current.mode == .work ? L("してほしい作業", "Describe a task") : L("メッセージ", "Message"), text: $draft, axis: .vertical)
+                TextField(state.current.mode == .work ? L("してほしい作業（/ でスキル）", "Describe a task (/ for skills)") : L("メッセージ（/ でスキル）", "Message (/ for skills)"), text: $draft, axis: .vertical)
                     .textFieldStyle(.plain).font(.body).lineLimit(1...10).focused($writing).onSubmit(submit)
                     .padding(.vertical, 4)
+                Button { dictate() } label: { Image(systemName: "mic").font(.system(size: 15, weight: .medium)).frame(width: 26, height: 26) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .help(L("声で入力（Mac の音声入力。Fn キーを 2 回押しても使えます）", "Voice typing (macOS Dictation; pressing Fn twice also works)"))
+                    .accessibilityLabel(L("声で入力", "Voice typing"))
                 if state.generating {
                     Button { state.stop() } label: { Image(systemName: "stop.circle.fill").font(.system(size: 26)) }
                         .buttonStyle(.plain).foregroundStyle(.secondary).keyboardShortcut(".", modifiers: .command)
@@ -226,6 +252,16 @@ struct MainView: View {
         guard !(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && state.attachments.isEmpty) else { return }
         state.send(draft); draft = ""
     }
+    /// Mac の音声入力を始める（入力欄に字が入る）
+    private func dictate() {
+        writing = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            if !NSApp.sendAction(Selector(("startDictation:")), to: nil, from: nil) {
+                state.error = L("音声入力を始められませんでした。システム設定の「キーボード」で音声入力をオンにしてください。",
+                                "Could not start Dictation. Turn on Dictation in System Settings → Keyboard.")
+            }
+        }
+    }
     private func pickFiles() {
         let p = NSOpenPanel(); p.allowsMultipleSelection = true; p.canChooseFiles = true; p.canChooseDirectories = false
         if p.runModal() == .OK { state.attach(p.urls) }
@@ -240,27 +276,37 @@ private struct Sidebar: View {
     @Binding var licenses: Bool
     @Binding var renaming: ConversationHeader?
     @Binding var newTitle: String
+    @Binding var editingProject: Project?
     var writing: FocusState<Bool>.Binding
     @State private var protection = false
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         List(selection: Binding(get: { state.current.id }, set: { if let id = $0 { state.open(id) } })) {
+            ForEach(state.config.projects) { p in
+                let rows = state.conversations.filter { $0.project == p.id }
+                Section {
+                    ForEach(rows) { row($0) }
+                } header: {
+                    HStack {
+                        Label(p.name, systemImage: "folder.badge.person.crop").lineLimit(1)
+                        Spacer()
+                        Menu {
+                            Button(L("このプロジェクトで新しい会話", "New Chat in This Project")) { state.newConversation(.chat, project: p.id); writing.wrappedValue = true }
+                            Button(L("このプロジェクトで新しい作業…", "New Work Session in This Project…")) {
+                                if let u = chooseFolder() { state.newConversation(.work, workspace: u, project: p.id); writing.wrappedValue = true }
+                            }
+                            Divider()
+                            Button(L("プロジェクトを直す…", "Edit Project…")) { editingProject = p }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .accessibilityLabel(L("プロジェクトの操作", "Project actions"))
+                    }
+                }
+            }
             ForEach(groups, id: \.0) { title, rows in
                 Section(title) {
-                    ForEach(rows) { h in
-                        Label {
-                            Text(h.title.isEmpty ? L("（無題）", "(Untitled)") : h.title).lineLimit(1)
-                        } icon: {
-                            Image(systemName: h.mode == .work ? "folder" : "bubble.left")
-                        }
-                        .tag(h.id)
-                        .contextMenu {
-                            Button(L("名前を変える…", "Rename…")) { newTitle = h.title; renaming = h }
-                            Divider()
-                            Button(L("消す", "Delete"), role: .destructive) { state.delete(h.id) }
-                        }
-                    }
+                    ForEach(rows) { row($0) }
                 }
             }
         }
@@ -279,6 +325,10 @@ private struct Sidebar: View {
                 Menu {
                     Button(L("新しい会話", "New Chat")) { state.newConversation(.chat); writing.wrappedValue = true }
                     Button(L("新しい作業…", "New Work Session…")) { if let u = chooseFolder() { state.newConversation(.work, workspace: u); writing.wrappedValue = true } }
+                    Divider()
+                    Button(L("新しいプロジェクト…", "New Project…")) {
+                        if let id = state.addProject(L("新しいプロジェクト", "New project")), let p = state.project(id) { editingProject = p }
+                    }
                 } label: {
                     Label(L("新しい会話", "New Chat"), systemImage: "square.and.pencil")
                 } primaryAction: {
@@ -290,7 +340,27 @@ private struct Sidebar: View {
         }
     }
 
-    /// 今日・昨日・過去 7 日間・それ以前に分ける
+    private func row(_ h: ConversationHeader) -> some View {
+        Label {
+            Text(h.title.isEmpty ? L("（無題）", "(Untitled)") : h.title).lineLimit(1)
+        } icon: {
+            Image(systemName: h.mode == .work ? "folder" : "bubble.left")
+        }
+        .tag(h.id)
+        .contextMenu {
+            Button(L("名前を変える…", "Rename…")) { newTitle = h.title; renaming = h }
+            if !state.config.projects.isEmpty {
+                Menu(L("プロジェクトに入れる", "Move to Project")) {
+                    ForEach(state.config.projects) { p in Button(p.name) { state.move(h.id, to: p.id) }.disabled(h.project == p.id) }
+                    if h.project != nil { Divider(); Button(L("プロジェクトから出す", "Remove from Project")) { state.move(h.id, to: nil) } }
+                }
+            }
+            Divider()
+            Button(L("消す", "Delete"), role: .destructive) { state.delete(h.id) }
+        }
+    }
+
+    /// 今日・昨日・過去 7 日間・それ以前に分ける（プロジェクトに入っていない会話）
     private var groups: [(String, [ConversationHeader])] {
         let cal = Calendar.current, now = Date()
         let today = cal.startOfDay(for: now)
@@ -298,7 +368,8 @@ private struct Sidebar: View {
         var out: [(String, [ConversationHeader])] = [
             (L("今日", "Today"), []), (L("昨日", "Yesterday"), []), (L("過去 7 日間", "Previous 7 Days"), []), (L("それ以前", "Older"), []),
         ]
-        for h in state.conversations {
+        let projects = Set(state.config.projects.map(\.id))
+        for h in state.conversations where h.project.map({ !projects.contains($0) }) ?? true {
             let i = h.updated >= today ? 0 : h.updated >= yesterday ? 1 : h.updated >= week ? 2 : 3
             out[i].1.append(h)
         }
@@ -447,6 +518,10 @@ struct SummaryCard: View {
 /// 自分の発言は藤色の吹き出し、AI の返事は吹き出しなしの文章
 struct MessageView: View {
     let message: StoredMessage
+    var actions: MessageActions?
+    @State private var hover = false
+    @State private var editing = false
+    @State private var draft = ""
     var body: some View {
         switch message.role {
         case "user": mine
@@ -459,14 +534,42 @@ struct MessageView: View {
     private var mine: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if !message.attachments.isEmpty { attachments }
-            if !message.text.isEmpty {
+            if let k = message.skill {
+                Label("/" + k.name, systemImage: "book.pages").font(.caption.monospaced()).foregroundStyle(Look.accent)
+                    .padding(.horizontal, 8).padding(.vertical, 3).background(Capsule().fill(Look.accent.opacity(0.1)))
+                    .help(L("スキル", "Skill"))
+            }
+            if editing, let a = actions { editor(a) }
+            else if !message.text.isEmpty {
                 Text(Self.markdown(message.text)).textSelection(.enabled)
                     .padding(.horizontal, 14).padding(.vertical, 9)
                     .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Look.bubble))
             }
+            if let a = actions, !editing {
+                UserMessageTools(message: message, actions: a, editing: $editing, draft: $draft)
+                    .opacity(hover ? 1 : 0).animation(.easeOut(duration: 0.12), value: hover)
+            }
         }
         .frame(maxWidth: 560, alignment: .trailing)
         .frame(maxWidth: .infinity, alignment: .trailing)
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
+    }
+
+    private func editor(_ a: MessageActions) -> some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            TextField("", text: $draft, axis: .vertical).textFieldStyle(.plain).lineLimit(1...12)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Look.accent.opacity(0.5)))
+            HStack {
+                Button(L("やめる", "Cancel")) { editing = false }
+                Button(L("送る", "Send")) {
+                    editing = false
+                    UserMessageTools(message: message, actions: a, editing: $editing, draft: $draft).go(draft)
+                }
+                .buttonStyle(.borderedProminent).disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && message.attachments.isEmpty)
+            }.controlSize(.small)
+        }
     }
 
     private var reply: some View {
@@ -478,7 +581,7 @@ struct MessageView: View {
             }
             if !message.attachments.isEmpty { attachments }
             if message.text.isEmpty { ProgressView().controlSize(.small) }
-            else { Text(Self.markdown(message.text)).textSelection(.enabled).lineSpacing(3).frame(maxWidth: .infinity, alignment: .leading) }
+            else { MarkdownText(text: message.text) }
         }
     }
 
@@ -507,6 +610,15 @@ struct ToolCard: View {
         case .denied: ("hand.raised.fill", Look.amber)
         default: ("exclamationmark.triangle.fill", Look.pink)
         }
+        if message.toolName == "update_plan", use?.status == .done, !UpdatePlanTool.parse(message.text).isEmpty {
+            PlanList(text: message.text)
+                .padding(10).background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.quaternary.opacity(0.35)))
+        } else {
+            card(use, icon, color)
+        }
+    }
+
+    private func card(_ use: ToolUse?, _ icon: String, _ color: Color) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Button { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } } label: {
                 HStack(spacing: 6) {
