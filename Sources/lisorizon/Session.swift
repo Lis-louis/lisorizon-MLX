@@ -13,6 +13,7 @@ final class CLIHost: AgentHost, @unchecked Sendable {
     private var wroteText = false
     private var toldNoTTY = false
     private var spinner: Spinner?
+    private var md = TermMarkdown(color: Terminal.color)
 
     init(showThinking: Bool, interactive: Bool, quiet: Bool = false) {
         self.showThinking = showThinking; self.interactive = interactive; self.quiet = quiet
@@ -24,9 +25,11 @@ final class CLIHost: AgentHost, @unchecked Sendable {
             : summary.components(separatedBy: ": ").count > 1 ? summary.components(separatedBy: ": ") : [summary]
         if parts.count >= 2 {
             let what = parts.dropFirst().joined(separator: ": ").trimmingCharacters(in: .whitespaces)
-            if !what.isEmpty { return Terminal.bold(parts[0].trimmingCharacters(in: .whitespaces)) + Terminal.gray("(" + Terminal.fit(what, 70) + ")") }
+            if !what.isEmpty {
+                return Terminal.bold(Terminal.accent(parts[0].trimmingCharacters(in: .whitespaces))) + Terminal.gray("(") + Terminal.sky(Terminal.fit(what, 70)) + Terminal.gray(")")
+            }
         }
-        return Terminal.bold(summary)
+        return Terminal.bold(Terminal.accent(summary))
     }
 
     func approve(_ r: ApprovalRequest) async -> ApprovalDecision {
@@ -47,11 +50,11 @@ final class CLIHost: AgentHost, @unchecked Sendable {
             if lines.count > 60 { Terminal.err(Terminal.gray("  … (\(lines.count - 60) more lines)")) }
         }
         let memory = r.risk == .memory
-        Terminal.err("  " + Terminal.accent("1.") + " " + L("はい", "Yes"))
-        if !memory { Terminal.err("  " + Terminal.accent("2.") + " " + L("はい、この会話ではもう聞かない", "Yes, and don't ask again in this session")) }
-        Terminal.err("  " + Terminal.accent(memory ? "2." : "3.") + " " + L("いいえ", "No"))
+        Terminal.err("  " + Terminal.leaf("1. " + L("はい", "Yes")))
+        if !memory { Terminal.err("  " + Terminal.sky("2. " + L("はい、この会話ではもう聞かない", "Yes, and don't ask again in this session"))) }
+        Terminal.err("  " + Terminal.pink((memory ? "2. " : "3. ") + L("いいえ", "No")))
         while true {
-            guard let a = Terminal.askInline(Terminal.accent("❯") + " ")?.trimmingCharacters(in: .whitespaces).lowercased() else { return .deny }
+            guard let a = Terminal.askInline(Terminal.gold("❯") + " ")?.trimmingCharacters(in: .whitespaces).lowercased() else { return .deny }
             switch (a, memory) {
             case ("1", _), ("y", _), ("yes", _), ("はい", _): return .allow
             case ("2", false), ("a", false), ("always", false): return .allowForConversation
@@ -72,23 +75,21 @@ final class CLIHost: AgentHost, @unchecked Sendable {
             if !th.isEmpty, showThinking {
                 stopSpinner()
                 lock.withLock {
-                    if !thinking { Terminal.out(Terminal.gray("∘") + " "); thinking = true }
-                    Terminal.out(Terminal.gray(th.replacingOccurrences(of: "\n", with: "\n  ")))
+                    if !thinking { Terminal.out(Terminal.rgb("∘", 180, 160, 230) + " "); thinking = true }
+                    Terminal.out(Terminal.rgb(th.replacingOccurrences(of: "\n", with: "\n  "), 150, 145, 175))
                 }
             }
             if !text.isEmpty {
                 stopSpinner()
                 lock.withLock {
                     if thinking { Terminal.out("\n\n"); thinking = false }
+                    var t = Substring(text)
                     if !wroteText {
-                        Terminal.out(Terminal.accent("❀") + " ")
+                        Terminal.out(Terminal.pink("❀") + " ")
                         wroteText = true
-                        var t = Substring(text)
                         while t.first == "\n" { t = t.dropFirst() }
-                        Terminal.out(t.replacingOccurrences(of: "\n", with: "\n  "))
-                    } else {
-                        Terminal.out(text.replacingOccurrences(of: "\n", with: "\n  "))
                     }
+                    Terminal.out(md.feed(String(t)))
                 }
             }
         case .append(let m) where m.role == "tool":
@@ -96,10 +97,11 @@ final class CLIHost: AgentHost, @unchecked Sendable {
             let status = m.toolUse?.status
             let dot = status == .done ? Terminal.green("●") : status == .denied ? Terminal.yellow("●") : Terminal.red("●")
             Terminal.err(dot + " " + Self.toolTitle(m.toolUse?.summary ?? m.toolName ?? ""))
-            let corner = Terminal.gray("  ╰─ "), pad = "     "
+            let corner = Terminal.accent("  ╰─ "), pad = "     "
             if m.toolName == "update_plan", status == .done {
                 let rows = UpdatePlanTool.parse(m.text).map { r in
-                    r.mark == "x" ? Terminal.gray("☒ " + r.step) : r.mark == ">" ? Terminal.bold("☐ " + r.step) : "☐ " + r.step
+                    r.mark == "x" ? Terminal.leaf("☒") + " " + Terminal.gray(r.step)
+                        : r.mark == ">" ? Terminal.gold("☐") + " " + Terminal.bold(Terminal.gold(r.step)) : Terminal.gray("☐") + " " + r.step
                 }
                 for (i, r) in rows.enumerated() { Terminal.err((i == 0 ? corner : pad) + r) }
             } else if let d = m.toolUse?.diff, !d.isEmpty, status == .done {
@@ -135,6 +137,7 @@ final class CLIHost: AgentHost, @unchecked Sendable {
     func endLine() {
         stopSpinner()
         lock.withLock {
+            if wroteText { Terminal.out(md.finish()) }
             if thinking || wroteText { Terminal.out("\n"); thinking = false; wroteText = false }
         }
     }

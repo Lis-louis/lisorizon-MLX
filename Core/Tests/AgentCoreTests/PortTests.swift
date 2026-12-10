@@ -274,3 +274,24 @@ private func write(_ dir: URL, _ text: String) throws {
         #expect(MarkdownBlock.parse("- a\n- b") == [.text("- a\n- b")])
     }
 }
+
+@Suite struct TermMarkdownTests {
+    func run(_ chunks: [String], color: Bool = false) -> String {
+        var md = TermMarkdown(color: color)
+        return chunks.map { md.feed($0) }.joined() + md.finish()
+    }
+    /// Windows 版と同じ：かたまりの切れ目をまたいでも箇条書きを見分ける
+    @Test func bulletsSplitAcrossChunks() {
+        #expect(run(["*", "   a\n", "-", " b"]) == "•   a\n  • b")
+        #expect(run(["**bold** x"]) == "**bold** x")
+        #expect(run(["-1 and *x"]) == "-1 and *x")
+        #expect(run(["*"]) == "*")
+    }
+    @Test func colorsCodeAndBold() {
+        let out = run(["# T\n", "**b** `c`\n```\nx\n```"], color: true)
+        #expect(out.contains("\u{1B}[1;38;2;125;135;255mT"))      // 見出しは青紫の太字
+        #expect(out.contains("\u{1B}[1;38;2;245;196;92mb"))       // 太字は金
+        #expect(out.contains("\u{1B}[38;2;255;143;186mc"))        // インラインのコードは桜
+        #expect(out.contains("\u{1B}[38;2;150;210;130mx"))        // コードブロックは若葉
+    }
+}

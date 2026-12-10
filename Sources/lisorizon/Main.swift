@@ -144,7 +144,7 @@ struct Options {
         if !o.rest.isEmpty { try await session.send(StoredMessage(role: "user", text: o.rest.joined(separator: " "))) }
         while true {
             Terminal.err(Terminal.rule)
-            Terminal.out(Terminal.accent(session.conversation.mode == .work ? "work ♪" : "♪") + " ")
+            Terminal.out((session.conversation.mode == .work ? Terminal.gold("work") + " " : "") + Terminal.pink("♪") + " ")
             guard let line = readLine() else { Terminal.out("\n"); return }
             let text = line.trimmingCharacters(in: .whitespaces)
             if text.isEmpty { continue }
@@ -170,15 +170,19 @@ struct Options {
     static func banner(_ s: Session) {
         let c = s.conversation
         let titlePlain = "🔔 lisorizon  りぞりぞん  v\(version)"
-        let title = "🔔 " + Terminal.bold(Terminal.accent("lisorizon")) + "  " + Terminal.accent("りぞりぞん") + "  " + Terminal.gray("v\(version)")
+        let title = "🔔 " + Terminal.gradient("lisorizon") + "  " + Terminal.pink("りぞりぞん") + "  " + Terminal.gold("v\(version)")
         var rows: [(plain: String, shown: String)] = [(titlePlain, title), ("", "")]
-        func row(_ k: String, _ v: String) { rows.append((k + "  " + v, Terminal.gray(k) + "  " + v)) }
-        row(L("モデル    ", "model   "), c.model ?? "?")
-        row(L("モード    ", "mode    "), c.mode == .work ? L("作業", "work") : L("会話", "chat"))
-        if c.mode == .work, let w = c.workspace { row(L("フォルダ  ", "folder  "), (w as NSString).abbreviatingWithTildeInPath) }
-        row(L("許す範囲  ", "approval"), (c.approval ?? s.config.agent.approval).rawValue)
+        func row(_ k: String, _ v: String, _ paint: (String) -> String) { rows.append((k + "  " + v, Terminal.gray(k) + "  " + paint(v))) }
+        row(L("モデル    ", "model   "), c.model ?? "?", Terminal.sky)
+        row(L("モード    ", "mode    "), c.mode == .work ? L("作業", "work") : L("会話", "chat"), c.mode == .work ? Terminal.gold : Terminal.leaf)
+        if c.mode == .work, let w = c.workspace { row(L("フォルダ  ", "folder  "), (w as NSString).abbreviatingWithTildeInPath, Terminal.accent) }
+        // 広く許すほど目立つ色に
+        let approval = c.approval ?? s.config.agent.approval
+        row(L("許す範囲  ", "approval"), approval.rawValue, approval == .fullAuto ? Terminal.pink : approval == .autoEdit ? Terminal.gold : Terminal.leaf)
         Terminal.err(Terminal.boxed(rows, Terminal.accent))
-        Terminal.note("  " + L("/help で使い方 · / でスキル · Ctrl-C で止める · Ctrl-D で終わる", "/help for commands · / for skills · Ctrl-C stops · Ctrl-D quits"))
+        let sep = Terminal.gray(" · ")
+        func tip(_ k: String, _ v: String) -> String { Terminal.sky(k) + " " + Terminal.gray(v) }
+        Terminal.err("  " + [tip("/help", L("使い方", "commands")), tip("/", L("スキル", "skills")), tip("Ctrl-C", L("止める", "stop")), tip("Ctrl-D", L("終わる", "quit"))].joined(separator: sep))
         Terminal.err("")
     }
 
