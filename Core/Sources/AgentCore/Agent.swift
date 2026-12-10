@@ -82,8 +82,16 @@ public struct ToolContext: Sendable {
     public var folders: [URL]
     public var config: AppConfig
     public var memory: MemoryStore?
-    public init(mode: ConversationMode, workspace: URL?, folders: [URL], config: AppConfig, memory: MemoryStore?) {
+    /// 使えるスキル
+    public var skills: [Skill] = []
+    /// ファイルを変える前の控え（あれば）
+    public var checkpoint: Checkpoints.Recorder?
+    /// 会話の入っているプロジェクト
+    public var project: Project?
+    public init(mode: ConversationMode, workspace: URL?, folders: [URL], config: AppConfig, memory: MemoryStore?,
+                skills: [Skill] = [], checkpoint: Checkpoints.Recorder? = nil, project: Project? = nil) {
         self.mode = mode; self.workspace = workspace; self.folders = folders; self.config = config; self.memory = memory
+        self.skills = skills; self.checkpoint = checkpoint; self.project = project
     }
     /// 読み書きしてよい場所
     public var roots: [URL] { mode == .work ? (workspace.map { [$0] } ?? []) : folders }
@@ -263,10 +271,10 @@ public final class AgentRunner: @unchecked Sendable {
                 continue
             }
             if !calls.isEmpty { await emit(.toolCalls(calls)) }
-            guard !calls.isEmpty else { return c }
+            guard !calls.isEmpty else { await runStopHooks(c); return c }
             for call in calls {
                 try Task.checkCancellation()
-                let result = await use(call, approval: approval)
+                let result = await use(call, approval: approval, conversation: c.id.uuidString)
                 await emit(.append(result))
             }
             if step == config.agent.maxSteps - 1 {
@@ -276,8 +284,17 @@ public final class AgentRunner: @unchecked Sendable {
         return c
     }
 
+    /// 返事が終わったときのフック
+    private func runStopHooks(_ c: Conversation) async {
+        let hooks = config.agent.hooks
+        guard hooks.contains(where: { $0.matches(.stop, tool: "") }) else { return }
+        let last = c.messages.last { $0.role == "assistant" }?.text
+        let p = Hooks.payload(.stop, tool: "", args: .null, result: last, conversation: c.id.uuidString, workspace: context.workspace)
+        _ = await Hooks.run(hooks, .stop, tool: "", payload: p, cwd: context.workspace)
+    }
+
     /// 道具を 1 回使い、結果の発言を返す
-    private func use(_ call: FunctionCall, approval: ApprovalMode) async -> StoredMessage {
+    private func use(_ call: FunctionCall, approval: ApprovalMode, conversation: String) async -> StoredMessage {
         func reply(_ text: String, _ use: ToolUse) -> StoredMessage {
             StoredMessage(role: "tool", text: Self.clip(text), toolCallID: call.id, toolName: call.name, toolUse: use)
         }
@@ -286,6 +303,13 @@ public final class AgentRunner: @unchecked Sendable {
         }
         let args = JSON(text: call.arguments) ?? .object([:])
         let summary = tool.summary(args)
+        let hooks = config.agent.hooks, cwd = context.workspace
+        if hooks.contains(where: { $0.matches(.beforeTool, tool: call.name) }) {
+            let p = Hooks.payload(.beforeTool, tool: call.name, args: args, result: nil, conversation: conversation, workspace: cwd)
+            if let why = await Hooks.run(hooks, .beforeTool, tool: call.name, payload: p, cwd: cwd).blocked {
+                return reply("NOT DONE: a hook set by the user blocked this action: \(why)", ToolUse(status: .denied, summary: summary))
+            }
+        }
         if ApprovalPolicy.needsApproval(tool.spec.risk, mode: approval), !allowed.contains(call.name) {
             await host.handle(.status(.waitingApproval))
             let detail = await tool.preview(args, context)
@@ -296,14 +320,20 @@ public final class AgentRunner: @unchecked Sendable {
             }
         }
         await host.handle(.status(.runningTool(summary)))
+        var text: String, record: ToolUse
         do {
             let out = try await tool.run(args, context)
-            return reply(out.text.isEmpty ? "(done)" : out.text, ToolUse(status: .done, summary: summary, diff: out.diff))
+            text = out.text.isEmpty ? "(done)" : out.text; record = ToolUse(status: .done, summary: summary, diff: out.diff)
         } catch is CancellationError {
             return reply("Cancelled.", ToolUse(status: .failed, summary: summary))
         } catch {
-            return reply("Error: \(error)", ToolUse(status: .failed, summary: summary))
+            text = "Error: \(error)"; record = ToolUse(status: .failed, summary: summary)
         }
+        if hooks.contains(where: { $0.matches(.afterTool, tool: call.name) }) {
+            let p = Hooks.payload(.afterTool, tool: call.name, args: args, result: text, conversation: conversation, workspace: cwd)
+            for f in await Hooks.run(hooks, .afterTool, tool: call.name, payload: p, cwd: cwd).feedback { text += "\n\n[Hook] \(f)" }
+        }
+        return reply(text, record)
     }
 
     static func clip(_ s: String) -> String {
@@ -342,6 +372,11 @@ public final class AgentRunner: @unchecked Sendable {
 
     static func userJSON(_ m: StoredMessage) -> JSON {
         var text = m.text
+        if let k = m.skill {
+            // 「/名前」で呼んだスキル：手順書を頼みの前に置く
+            let ask = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "(Start the skill. Ask me for anything you need.)" : text
+            text = "Follow this skill for my request.\n\n\(k.instructions)\n\n---\nMy request: \(ask)"
+        }
         for a in m.attachments where a.kind == .text {
             text += "\n\n[File: \(a.name)]\n```\n\(a.text ?? "")\n```"
         }
@@ -388,8 +423,13 @@ public final class AgentRunner: @unchecked Sendable {
         } else if useTools, !context.folders.isEmpty {
             s += "\nFolders you may read and organize: " + context.folders.map(\.path).joined(separator: ", ")
         }
+        if useTools, tools.contains(where: { $0.spec.name == "update_plan" }) {
+            s += "\nFor a task with several steps, first write a short plan with update_plan, then update it as you finish each step."
+        }
+        if useTools, tools.contains(where: { $0.spec.name == "use_skill" }) { s += Skills.promptList(context.skills) }
         let mine = config.chat.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
         if !mine.isEmpty { s += "\n\nThe user's instructions:\n\(mine)" }
+        if let p = context.project { s += p.prompt() }
         if config.chat.memory, let items = context.memory?.items, !items.isEmpty {
             s += "\n\nThings the user asked you to remember:\n" + items.map { "- \($0.text)" }.joined(separator: "\n")
         }

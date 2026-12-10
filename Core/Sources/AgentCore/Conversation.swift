@@ -49,6 +49,8 @@ public struct StoredMessage: Codable, Sendable, Equatable, Identifiable {
     public var attachments: [Attachment] = []
     /// 要約に入れたので、モデルには渡さない
     public var compacted = false
+    /// 「/名前」で呼んだスキル（利用者の発言だけ）
+    public var skill: SkillUse?
     public var date = Date()
 
     public init(role: String, text: String, thinking: String = "", toolCalls: [FunctionCall] = [], toolCallID: String? = nil,
@@ -85,10 +87,49 @@ public struct Conversation: Codable, Sendable, Equatable, Identifiable {
     public var approval: ApprovalMode?
     /// 縮めた部分の要約
     public var summary: String?
+    /// 入っているプロジェクト
+    public var project: UUID?
     public var messages: [StoredMessage] = []
 
     public init(title: String = "", mode: ConversationMode = .chat, model: String? = nil, workspace: String? = nil) {
         self.title = title; self.mode = mode; self.model = model; self.workspace = workspace
+    }
+
+    /// Markdown に書き出す（考えた過程は入れない）
+    public func markdown() -> String {
+        let say = AgentRunner.say
+        var s = "# \(title.isEmpty ? say("（無題）", "(Untitled)") : title)\n\n"
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm"
+        s += "- \(say("日時", "Date")): \(f.string(from: created))\n"
+        if let m = model { s += "- \(say("モデル", "Model")): \(m)\n" }
+        if mode == .work { s += "- \(say("作業フォルダ", "Work folder")): \(workspace ?? "")\n" }
+        if let sum = summary, !sum.isEmpty {
+            s += "\n> \(say("ここより前の会話の要約：", "Summary of earlier messages:"))\n>\n> \(sum.replacingOccurrences(of: "\n", with: "\n> "))\n"
+        }
+        for m in messages where !m.compacted {
+            switch m.role {
+            case "user":
+                s += "\n---\n\n**\(say("あなた", "You"))**"
+                if let k = m.skill { s += " `/\(k.name)`" }
+                s += "\n\n"
+                for a in m.attachments { s += "📎 \(a.name)\n\n" }
+                s += m.text + "\n"
+            case "assistant":
+                guard !m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                s += "\n**lisorizon**\n\n\(m.text)\n"
+            case "tool":
+                let sum = m.toolUse?.summary ?? m.toolName ?? ""
+                let mark: String
+                switch m.toolUse?.status ?? .done {
+                case .done: mark = "✓"
+                case .denied: mark = say("（断った）", "(denied)")
+                case .failed: mark = say("（失敗）", "(failed)")
+                }
+                s += "\n> 🔧 \(sum) \(mark)\n"
+            default: break
+            }
+        }
+        return s
     }
 
     /// 最初の発言から題を作る
@@ -105,6 +146,7 @@ public struct ConversationHeader: Sendable, Equatable, Identifiable {
     public var title: String
     public var updated: Date
     public var mode: ConversationMode
+    public var project: UUID? = nil
 }
 
 /// 会話を 1 つずつ JSON のファイルにして保存する
@@ -134,7 +176,7 @@ public final class ConversationStore: @unchecked Sendable {
         for f in files where f.pathExtension == "json" {
             guard let d = try? Data(contentsOf: f), let c = try? Self.decoder.decode(Conversation.self, from: d) else { continue }
             if !q.isEmpty, !c.title.localizedCaseInsensitiveContains(q), !c.messages.contains(where: { $0.text.localizedCaseInsensitiveContains(q) }) { continue }
-            out.append(ConversationHeader(id: c.id, title: c.title, updated: c.updated, mode: c.mode))
+            out.append(ConversationHeader(id: c.id, title: c.title, updated: c.updated, mode: c.mode, project: c.project))
         }
         return out.sorted { $0.updated > $1.updated }
     }

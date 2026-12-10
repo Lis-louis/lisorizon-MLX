@@ -38,6 +38,10 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public var memory = MemoryReclaim.Settings()
     /// 名前で切り替える設定のまとまり（CLI の --profile）
     public var profiles: [String: Profile] = [:]
+    /// プロジェクト（会話のまとまり）
+    public var projects: [Project] = []
+    /// 決まった時刻に AI に頼むこと
+    public var schedules: [Schedule] = []
 
     public init() {}
 
@@ -103,6 +107,10 @@ public struct AppConfig: Codable, Sendable, Equatable {
         public var maxSteps = 20
         /// MCP（外の道具）
         public var mcp: [MCPServer] = []
+        /// スキルごとのオン・オフ（書かれていないスキルはオン）
+        public var skills: [String: Bool] = [:]
+        /// フック（道具の前・後、返事のあとに動かすコマンド）
+        public var hooks: [Hook] = []
         public init() {}
     }
     public struct Web: Codable, Sendable, Equatable {
@@ -160,10 +168,13 @@ public struct AppConfig: Codable, Sendable, Equatable {
         let d = AppConfig()
         switch section {
         case "general": general = d.general
+        case "skills": agent.skills = [:]
         case "protection": protection = d.protection
         case "models": let folder = models.folder; models = d.models; models.folder = folder
         case "chat": let model = chat.model; chat = d.chat; chat.model = model
-        case "agent": let mcp = agent.mcp, folders = agent.folders; agent = d.agent; agent.mcp = mcp; agent.folders = folders
+        case "agent":
+            let mcp = agent.mcp, folders = agent.folders, hooks = agent.hooks
+            agent = d.agent; agent.mcp = mcp; agent.folders = folders; agent.hooks = hooks
         case "web": let key = web.braveKey, url = web.searxngURL; web = d.web; web.braveKey = key; web.searxngURL = url
         case "api": api = d.api
         case "cli": cli = d.cli
@@ -174,16 +185,34 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public static let sections = ["general", "protection", "models", "chat", "agent", "web", "api", "cli", "memory"]
 }
 
-/// MCP の道具をくれるプログラム（標準入出力でつなぐ）
+/// MCP の道具をくれるもの。command なら標準入出力で、url なら HTTP（Streamable HTTP）でつなぐ
 public struct MCPServer: Codable, Sendable, Equatable, Identifiable {
     public var name: String
     public var command: String
     public var args: [String] = []
     public var env: [String: String] = [:]
+    /// HTTP でつなぐときの住所
+    public var url: String?
+    /// HTTP でつなぐときに添える見出し（Authorization など）
+    public var headers: [String: String] = [:]
     public var enabled = true
     public var id: String { name }
-    public init(name: String, command: String, args: [String] = [], env: [String: String] = [:], enabled: Bool = true) {
-        self.name = name; self.command = command; self.args = args; self.env = env; self.enabled = enabled
+    public init(name: String, command: String = "", args: [String] = [], env: [String: String] = [:],
+                url: String? = nil, headers: [String: String] = [:], enabled: Bool = true) {
+        self.name = name; self.command = command; self.args = args; self.env = env; self.url = url; self.headers = headers; self.enabled = enabled
+    }
+    /// HTTP でつなぐ住所（空なら nil）
+    public var httpURL: String? {
+        guard let u = url?.trimmingCharacters(in: .whitespaces), !u.isEmpty else { return nil }
+        return u
+    }
+    enum CodingKeys: String, CodingKey { case name, command, args, env, url, headers, enabled }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name); try c.encode(command, forKey: .command); try c.encode(args, forKey: .args)
+        try c.encode(env, forKey: .env); try c.encodeIfPresent(httpURL, forKey: .url)
+        if !headers.isEmpty { try c.encode(headers, forKey: .headers) }
+        try c.encode(enabled, forKey: .enabled)
     }
 }
 
@@ -202,6 +231,8 @@ extension AppConfig {
         cli = try c.decodeIfPresent(CLI.self, forKey: .cli) ?? d.cli
         memory = try c.decodeIfPresent(MemoryReclaim.Settings.self, forKey: .memory) ?? d.memory
         profiles = try c.decodeIfPresent([String: Profile].self, forKey: .profiles) ?? [:]
+        projects = try c.decodeIfPresent([Project].self, forKey: .projects) ?? []
+        schedules = try c.decodeIfPresent([Schedule].self, forKey: .schedules) ?? []
     }
 }
 extension AppConfig.General {
@@ -252,6 +283,8 @@ extension AppConfig.Agent {
         commandTimeout = try c.decodeIfPresent(Int.self, forKey: .commandTimeout) ?? d.commandTimeout
         maxSteps = try c.decodeIfPresent(Int.self, forKey: .maxSteps) ?? d.maxSteps
         mcp = try c.decodeIfPresent([MCPServer].self, forKey: .mcp) ?? []
+        skills = try c.decodeIfPresent([String: Bool].self, forKey: .skills) ?? [:]
+        hooks = try c.decodeIfPresent([Hook].self, forKey: .hooks) ?? []
     }
 }
 extension AppConfig.Web {
@@ -283,9 +316,11 @@ extension MCPServer {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         name = try c.decode(String.self, forKey: .name)
-        command = try c.decode(String.self, forKey: .command)
+        command = try c.decodeIfPresent(String.self, forKey: .command) ?? ""
         args = try c.decodeIfPresent([String].self, forKey: .args) ?? []
         env = try c.decodeIfPresent([String: String].self, forKey: .env) ?? [:]
+        url = try c.decodeIfPresent(String.self, forKey: .url)
+        headers = try c.decodeIfPresent([String: String].self, forKey: .headers) ?? [:]
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
     }
 }
@@ -303,6 +338,10 @@ public enum Paths {
     public static var cliToken: URL { home.appending(path: "cli-token") }
     public static var conversations: URL { home.appending(path: "conversations", directoryHint: .isDirectory) }
     public static var memory: URL { home.appending(path: "memory.json") }
+    /// 利用者のスキル（SKILL.md のフォルダ）
+    public static var skills: URL { home.appending(path: "skills", directoryHint: .isDirectory) }
+    /// ファイルの変更の控え（チェックポイント）
+    public static var checkpoints: URL { home.appending(path: "checkpoints", directoryHint: .isDirectory) }
     public static var defaultModels: URL { home.appending(path: "models", directoryHint: .isDirectory) }
 
     /// この利用者だけが読み書きできるファイルとして書く
@@ -348,7 +387,7 @@ public enum ConfigFile {
         let value = JSON(text: raw) ?? .string(raw)
         let root = try json(config)
         // 項目のまとまりの中身は自由（profiles・vision・enabled）。それ以外は、もとからある名前だけ
-        let open = ["profiles", "models.vision", "agent.enabled"]
+        let open = ["profiles", "models.vision", "agent.enabled", "agent.skills"]
         func put(_ node: JSON, _ rest: ArraySlice<String>, _ prefix: String) throws -> JSON {
             guard let key = rest.first else { return value }
             guard case .object(var o) = node else { throw ConfigError.unknownKey(path) }

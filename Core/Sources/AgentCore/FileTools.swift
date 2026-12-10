@@ -198,6 +198,7 @@ public struct WriteFileTool: AgentTool {
         let url = try FileAccess.resolve(str(a, "path"), ctx)
         guard let content = str(a, "content") else { throw ToolError("content is required.") }
         let before = (try? FileAccess.readText(url)) ?? ""
+        ctx.checkpoint?.beforeWrite(url)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(content.utf8).write(to: url, options: .atomic)
         return ToolOutput("Wrote \(FileAccess.show(url, ctx)) (\(content.components(separatedBy: "\n").count) lines).",
@@ -225,6 +226,7 @@ public struct EditFileTool: AgentTool {
     }
     public func run(_ a: JSON, _ ctx: ToolContext) async throws -> ToolOutput {
         let (url, before, after) = try apply(a, ctx)
+        ctx.checkpoint?.beforeWrite(url)
         try Data(after.utf8).write(to: url, options: .atomic)
         return ToolOutput("Edited \(FileAccess.show(url, ctx)).", diff: Diff.make(before, after, path: FileAccess.show(url, ctx)))
     }
@@ -238,6 +240,7 @@ public struct MoveFileTool: AgentTool {
     public func run(_ a: JSON, _ ctx: ToolContext) async throws -> ToolOutput {
         let from = try FileAccess.resolve(str(a, "from"), ctx, mustExist: true), to = try FileAccess.resolve(str(a, "to"), ctx)
         guard !FileManager.default.fileExists(atPath: to.path) else { throw ToolError("\(str(a, "to") ?? "") already exists.") }
+        ctx.checkpoint?.beforeMove(from, to)
         try FileManager.default.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.moveItem(at: from, to: to)
         return ToolOutput("Moved \(FileAccess.show(from, ctx)) to \(FileAccess.show(to, ctx)).")
@@ -251,6 +254,7 @@ public struct MakeFolderTool: AgentTool {
     public func summary(_ a: JSON) -> String { AgentRunner.say("フォルダを作る", "Make folder") + "：" + (str(a, "path") ?? "") }
     public func run(_ a: JSON, _ ctx: ToolContext) async throws -> ToolOutput {
         let url = try FileAccess.resolve(str(a, "path"), ctx)
+        ctx.checkpoint?.beforeMakeDir(url)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return ToolOutput("Created \(FileAccess.show(url, ctx)).")
     }

@@ -154,3 +154,50 @@ public struct ClipboardWriteTool: AgentTool {
         return ToolOutput("Copied.")
     }
 }
+
+/// 計画の道具（作業モード）：手順の一覧を書き、終えたものに印をつける（Windows 版と同じ）
+public struct UpdatePlanTool: AgentTool {
+    public init() {}
+    public let spec = ToolSpec(
+        name: "update_plan",
+        description: "Write or update your plan for a task with several steps. Give every step each time, with its status. Keep exactly one step in_progress until all are done.",
+        parameters: .object(["type": .string("object"), "properties": .object([
+            "steps": .object(["type": .string("array"), "description": .string("All steps in order."), "items": .object([
+                "type": .string("object"), "properties": .object([
+                    "step": .object(["type": .string("string"), "description": .string("What to do, briefly.")]),
+                    "status": .object(["type": .string("string"), "enum": .array([.string("pending"), .string("in_progress"), .string("done")])]),
+                ]), "required": .array([.string("step"), .string("status")]),
+            ])]),
+        ]), "required": .array([.string("steps")])]),
+        risk: .read)
+
+    static func lines(_ a: JSON) -> [(String, String)] {
+        guard case .array(let steps)? = a["steps"] else { return [] }
+        return steps.compactMap { s in
+            guard let t = s["step"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+            return (t.replacingOccurrences(of: "\n", with: " "), s["status"]?.string ?? "pending")
+        }
+    }
+    public func summary(_ a: JSON) -> String {
+        let l = Self.lines(a)
+        return AgentRunner.say("計画", "Plan") + "（\(l.filter { $0.1 == "done" }.count)/\(l.count)）"
+    }
+    public func run(_ a: JSON, _ ctx: ToolContext) async throws -> ToolOutput {
+        let l = Self.lines(a)
+        guard !l.isEmpty else { throw ToolError("steps is required: a list of {step, status}.") }
+        var text = l.map { "- [\($0.1 == "done" ? "x" : $0.1 == "in_progress" ? ">" : " ")] \($0.0)" }.joined(separator: "\n")
+        if let next = l.first(where: { $0.1 != "done" }) { text += "\n\nPlan saved. Now work on: \(next.0)" }
+        else { text += "\n\nAll steps are done. Tell the user what you did." }
+        return ToolOutput(text)
+    }
+
+    /// 結果の文から、画面のチェックリストを作る（x 済み・> 進めている・空 まだ）
+    public static func parse(_ text: String) -> [(mark: Character, step: String)] {
+        text.split(separator: "\n").compactMap { line in
+            guard line.hasPrefix("- ["), line.count >= 6 else { return nil }
+            let chars = Array(line)
+            guard chars[4] == "]", chars[5] == " ", "x> ".contains(chars[3]) else { return nil }
+            return (chars[3], String(chars[6...]))
+        }
+    }
+}
