@@ -24,6 +24,11 @@
 - **Chat**: talk to an AI that runs on your Mac. Chats are saved, searchable, and can be resumed.
 - **Agent**: the AI uses tools to help with everyday tasks: calculations, organizing files, Calendar and Reminders, and web search. It always asks before changing things.
 - **Work mode**: pick a folder and the AI reads and edits its files and runs commands. Commands run in a macOS sandbox.
+- **Skills**: step-by-step guides (SKILL.md, the same format as Claude skills). The AI reads a matching one by itself, or type `/name` to call one.
+- **Undo and redo**: regenerate a reply, edit and resend a message, and put back files the AI changed with its tools.
+- **Projects, schedules and hooks**: group chats with their own instructions, files and model; ask the AI at a set time; run your own commands before or after a tool.
+- **MCP**: external tools over a command or an address (HTTP), with headers and environment variables.
+- **Export and voice**: export a chat as Markdown; type with macOS Dictation.
 - **Conversation length that fits your memory**: the limit comes from your memory and the model, and grows for work. Near the limit, earlier messages are summarized.
 - **CLI**: use `lisorizon` in Terminal to chat, work, and manage models. It goes through the app's API, so protection still applies.
 - **Settings**: open with ⌘,. Everything starts at the recommended values, with **Restore recommended** for each section. The app and the CLI share the same settings.
@@ -140,7 +145,7 @@ lisorizon config set chat.temperature 0.5
 lisorizon help                         # all commands
 ```
 
-- In a chat, use `/help`, `/model`, `/approval`, `/review`, `/compact`, `/attach` and more. Ctrl-C stops a reply.
+- In a chat, use `/help`, `/model`, `/approval`, `/review`, `/compact`, `/attach`, `/skills`, `/export` and more. Type `/name` to use a skill. Ctrl-C stops a reply.
 - Use `--approval ask|auto-edit|full-auto` for approval, `-m` for the model, and `-p` for a settings profile (`profiles` in the config).
 - Without a terminal (for example in a pipe), actions that need approval are denied.
 
