@@ -59,6 +59,7 @@ struct Options {
         // print と端末への直接の書き出しの順番をそろえる
         setvbuf(stdout, nil, _IOLBF, 0)
         Interrupt.install()
+        if let c = ConfigFile.load() { CLILanguage.shared.code = c.cli.language }
         do {
             let o = try Options.parse(Array(CommandLine.arguments.dropFirst()))
             try await run(o)
@@ -142,48 +143,102 @@ struct Options {
         if o.approval != nil { conv.approval = o.approval }
         let session = Session(config: cfg, client: client, conversation: conv, interactive: true)
         banner(session)
-        if !o.rest.isEmpty { try await session.send(StoredMessage(role: "user", text: o.rest.joined(separator: " "))) }
+        if !o.rest.isEmpty {
+            let text = o.rest.joined(separator: " ")
+            LineEditor.echo(text)
+            try await session.send(StoredMessage(role: "user", text: text))
+        }
+        let editor = LineEditor()
+        var carry = ""
         while true {
-            Terminal.err(Terminal.rule)
-            Terminal.out((session.conversation.mode == .work ? Terminal.gold("work") + " " : "") + Terminal.pink("♪") + " ")
-            guard let line = readLine() else { Terminal.out("\n"); return }
-            let text = line.trimmingCharacters(in: .whitespaces)
+            let view = PromptView(work: session.conversation.mode == .work, approval: (session.conversation.approval ?? session.config.agent.approval).rawValue)
+            let start = carry
+            carry = ""
+            let text: String
+            switch editor.read(view, start: start) {
+            case .quit: return
+            case .toggle(let rest):
+                carry = rest
+                toggleMode(o, session)
+                continue
+            case .line(let l): text = l.trimmingCharacters(in: .whitespaces)
+            }
             if text.isEmpty { continue }
+            editor.remember(text)
+            LineEditor.echo(text)
             // 「/名前」はスキル（同じ名前のコマンドより先）
             if text.hasPrefix("/"), Skills.invoked(text, session.context.skills) == nil {
                 if try await slash(text, session) { return }
-                continue
+            } else {
+                do { try await session.send(StoredMessage(role: "user", text: text)) }
+                catch let e as APIError { Terminal.err(Terminal.red(L("エラー：", "error: ")) + e.message) }
             }
-            // 「\」で終わる行は、次の行に続ける
-            var full = text
-            while full.hasSuffix("\\") {
-                full.removeLast(); full += "\n"
-                Terminal.out(Terminal.dim("… "))
-                guard let more = readLine() else { break }
-                full += more
-            }
-            do { try await session.send(StoredMessage(role: "user", text: full)) }
-            catch let e as APIError { Terminal.err(Terminal.red(L("エラー：", "error: ")) + e.message) }
+            // 返事と次の入力欄のあいだを 1 行あける
+            Terminal.err("")
         }
     }
 
-    /// 起動の画面：角の丸い枠に、鈴と名前と読み、その下にモデル・モード・フォルダ・許す範囲
+    /// shift+tab：会話モードと作業モードを入れかえる
+    static func toggleMode(_ o: Options, _ s: Session) {
+        if s.conversation.mode == .work {
+            s.conversation.mode = .chat
+            return
+        }
+        if s.conversation.workspace == nil {
+            do { s.conversation.workspace = try workspace(o) }
+            catch let e as CLIError { Terminal.note(e.description); return }
+            catch { Terminal.note(error.localizedDescription); return }
+        }
+        s.conversation.mode = .work
+        Terminal.note(L("作業フォルダ：", "work folder: ") + ((s.conversation.workspace ?? "") as NSString).abbreviatingWithTildeInPath)
+    }
+
+    /// ドット絵の鈴（上下 2 マスを 1 文字にする）。. = 空き、A = 青、W = 光、L = 薄い青
+    static let bell = [".....AA.....", "...AAAAAA...", "..AAAAAAAA..", "..AAWAAAAA..", "..AAAAAAAA..", ".AAAAAAAAAA.", "AAAAAAAAAAAA", ".....LL....."]
+
+    static func bellLines() -> [String] {
+        func rgb(_ c: Character) -> (Int, Int, Int)? {
+            switch c {
+            case "A": (77, 159, 255)
+            case "W": (255, 255, 255)
+            case "L": (185, 218, 255)
+            default: nil
+            }
+        }
+        return (0..<4).map { r in
+            let top = Array(bell[r * 2]), bot = Array(bell[r * 2 + 1])
+            var line = ""
+            for i in 0..<top.count {
+                let t = rgb(top[i]), b = rgb(bot[i])
+                guard Terminal.color else {
+                    line += t == nil ? (b == nil ? " " : "▄") : (b == nil ? "▀" : "█")
+                    continue
+                }
+                switch (t, b) {
+                case (nil, nil): line += " "
+                case (let t?, nil): line += "\u{1B}[38;2;\(t.0);\(t.1);\(t.2)m▀\u{1B}[0m"
+                case (nil, let b?): line += "\u{1B}[38;2;\(b.0);\(b.1);\(b.2)m▄\u{1B}[0m"
+                case (let t?, let b?) where t == b: line += "\u{1B}[38;2;\(t.0);\(t.1);\(t.2)m█\u{1B}[0m"
+                case (let t?, let b?): line += "\u{1B}[38;2;\(t.0);\(t.1);\(t.2);48;2;\(b.0);\(b.1);\(b.2)m▀\u{1B}[0m"
+                }
+            }
+            return line
+        }
+    }
+
+    /// 起動の画面：左にドット絵の鈴、右に名前と読み・モデルとモード・フォルダ（Windows 版と同じ）
     static func banner(_ s: Session) {
         let c = s.conversation
-        let titlePlain = "🔔 lisorizon  りぞりぞん  v\(version)"
-        let title = "🔔 " + Terminal.gradient("lisorizon") + "  " + Terminal.pink("りぞりぞん") + "  " + Terminal.gold("v\(version)")
-        var rows: [(plain: String, shown: String)] = [(titlePlain, title), ("", "")]
-        func row(_ k: String, _ v: String, _ paint: (String) -> String) { rows.append((k + "  " + v, Terminal.gray(k) + "  " + paint(v))) }
-        row(L("モデル    ", "model   "), c.model ?? "?", Terminal.sky)
-        row(L("モード    ", "mode    "), c.mode == .work ? L("作業", "work") : L("会話", "chat"), c.mode == .work ? Terminal.gold : Terminal.leaf)
-        if c.mode == .work, let w = c.workspace { row(L("フォルダ  ", "folder  "), (w as NSString).abbreviatingWithTildeInPath, Terminal.accent) }
-        // 広く許すほど目立つ色に
-        let approval = c.approval ?? s.config.agent.approval
-        row(L("許す範囲  ", "approval"), approval.rawValue, approval == .fullAuto ? Terminal.pink : approval == .autoEdit ? Terminal.gold : Terminal.leaf)
-        Terminal.err(Terminal.boxed(rows, Terminal.accent))
-        let sep = Terminal.gray(" · ")
-        func tip(_ k: String, _ v: String) -> String { Terminal.sky(k) + " " + Terminal.gray(v) }
-        Terminal.err("  " + [tip("/help", L("使い方", "commands")), tip("/", L("スキル", "skills")), tip("Ctrl-C", L("止める", "stop")), tip("Ctrl-D", L("終わる", "quit"))].joined(separator: sep))
+        let mode = c.mode == .work ? L("作業モード", "work mode") : L("会話モード", "chat mode")
+        let folder = c.workspace ?? FileManager.default.currentDirectoryPath
+        let info = [
+            "",
+            Terminal.bold(Terminal.gold("lisorizon")) + " " + Terminal.gray("v\(version)") + "  " + Terminal.pink("りぞりぞん"),
+            Terminal.sky(c.model ?? "?") + Terminal.gray(" · ") + Terminal.gold(mode),
+            Terminal.gray((folder as NSString).abbreviatingWithTildeInPath),
+        ]
+        Terminal.err("")
+        for (b, i) in zip(bellLines(), info) { Terminal.err("  " + b + "   " + i) }
         Terminal.err("")
     }
 
@@ -204,6 +259,17 @@ struct Options {
         case "/approval":
             guard let m = ApprovalMode(rawValue: arg) else { Terminal.note("ask | auto-edit | full-auto"); break }
             s.conversation.approval = m; Terminal.note(L("許す範囲：", "approval: ") + m.rawValue)
+        case "/lang":
+            guard ["ja", "en", "auto"].contains(arg) else {
+                Terminal.note(L("/lang ja（日本語）・/lang en（英語）・/lang auto（Mac に合わせる）", "/lang ja (Japanese) · /lang en (English) · /lang auto (follow the Mac)"))
+                break
+            }
+            CLILanguage.shared.code = arg
+            s.config.cli.language = arg
+            var c = ConfigFile.load() ?? AppConfig()
+            c.cli.language = arg
+            do { try ConfigFile.save(c) } catch { Terminal.err(error.localizedDescription) }
+            Terminal.note(arg == "ja" ? "日本語にしました。" : arg == "en" ? "Switched to English." : L("Mac の言語に合わせます。", "Following the Mac language."))
         case "/tools":
             s.conversation.tools = arg != "off"
             Terminal.note(L("道具：", "tools: ") + (arg == "off" ? "off" : "on"))
@@ -489,6 +555,7 @@ struct Options {
         /models           モデルの一覧
         /approval モード   許す範囲（ask・auto-edit・full-auto）
         /tools on|off     道具を使う・使わない
+        /lang ja|en|auto  日本語・英語・Mac に合わせる
         /attach ファイル    ファイルを添えて聞く
         /review [注目点]   変更を点検してもらう（作業モード）
         /compact          会話を要約して縮める
@@ -505,6 +572,7 @@ struct Options {
         /models           list models
         /approval MODE    what runs without asking (ask, auto-edit, full-auto)
         /tools on|off     use tools or not
+        /lang ja|en|auto  Japanese, English, or follow the Mac
         /attach FILE      ask about a file
         /review [FOCUS]   review the changes (work mode)
         /compact          summarize and shorten the conversation
