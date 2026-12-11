@@ -27,8 +27,8 @@ cat > "$A/Contents/Info.plist" <<X
 <key>CFBundleExecutable</key><string>lisorizon-MLX</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.8.0</string>
-<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleShortVersionString</key><string>0.8.1</string>
+<key>CFBundleVersion</key><string>9</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>ja</string><string>en</string></array>
 <key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 Lis-louis. Code: MIT License. The lisorizon logo is not covered by the MIT License.</string>

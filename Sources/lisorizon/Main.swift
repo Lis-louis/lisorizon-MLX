@@ -110,7 +110,8 @@ struct Options {
 
     static var version: String {
         // アプリの中にあれば、アプリの版
-        let me = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+        // /usr/local/bin のリンクから動かしても、本物の場所を見る（arguments[0] は名前だけのことがある）
+        let me = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).resolvingSymlinksInPath()
         let plist = me.deletingLastPathComponent().deletingLastPathComponent().appending(path: "Info.plist")
         return (NSDictionary(contentsOf: plist)?["CFBundleShortVersionString"] as? String) ?? "dev"
     }
