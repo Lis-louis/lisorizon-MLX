@@ -238,6 +238,8 @@ public final class AgentRunner: @unchecked Sendable {
         let useTools = (c.tools ?? config.agent.tools) && !tools.isEmpty
         let approval = c.approval ?? config.agent.approval
         var retried = false
+        // 小さいモデルが道具を使わずに止まったとき、続けるよう促す（会話には残さない。最大 2 回）
+        var nudge: String? = nil, nudged = 0, usedTools = false
         for step in 0..<config.agent.maxSteps {
             try Task.checkCancellation()
             let limit = await client.contextLimit(model: c.model, task: task)
@@ -249,7 +251,9 @@ public final class AgentRunner: @unchecked Sendable {
             await emit(.append(StoredMessage(role: "assistant", text: "")))
             var calls: [FunctionCall] = []
             do {
-                let body = CompletionBody(model: c.model, messages: prompt(c), tools: useTools ? tools.map(\.spec.json) : [],
+                var messages = prompt(c)
+                if let n = nudge { messages.append(.object(["role": .string("user"), "content": .string(n)])); nudge = nil }
+                let body = CompletionBody(model: c.model, messages: messages, tools: useTools ? tools.map(\.spec.json) : [],
                                           temperature: config.chat.temperature, maxTokens: config.chat.maxOutputTokens, task: task)
                 for try await e in client.complete(body) {
                     switch e {
@@ -270,8 +274,18 @@ public final class AgentRunner: @unchecked Sendable {
                 if let (summary, ids) = try await summarize(c, limit: limit, force: true) { await emit(.compacted(summary: summary, ids: ids)) }
                 continue
             }
+            let text = c.messages.last.flatMap { $0.role == "assistant" ? $0.text : nil } ?? ""
+            // 道具を呼ばずに、文の中に呼び出しを書いてしまった
+            if calls.isEmpty, useTools { calls = TextCalls.salvage(text, tools: tools.map(\.spec)) }
             if !calls.isEmpty { await emit(.toolCalls(calls)) }
-            guard !calls.isEmpty else { await runStopHooks(c); return c }
+            if calls.isEmpty {
+                if useTools, nudged < 2, step + 1 < config.agent.maxSteps, let n = nudgeFor(c, text: text, usedTools: usedTools) {
+                    nudged += 1; nudge = n
+                    continue
+                }
+                await runStopHooks(c); return c
+            }
+            usedTools = true
             for call in calls {
                 try Task.checkCancellation()
                 let result = await use(call, approval: approval, conversation: c.id.uuidString)
@@ -284,6 +298,29 @@ public final class AgentRunner: @unchecked Sendable {
         return c
     }
 
+    /// 道具を使わずに止まったが、まだ終わっていなさそうなとき、続けさせる一言
+    func nudgeFor(_ c: Conversation, text: String, usedTools: Bool) -> String? {
+        let has = { (n: String) in self.tools.contains { $0.spec.name == n } }
+        let work = c.mode == .work
+        let namesTool = tools.contains { text.contains($0.spec.name) }
+        if work, text.contains("```"), has("write_file"), !usedTools {
+            return "(from the app) You only showed code; nothing was saved. Do not paste code into the reply. Call write_file now to save it into the work folder, then run it with run_command if it can be checked, and keep going until the task is finished."
+        }
+        if namesTool {
+            return "(from the app) You described a tool call in text, but no tool ran. Call the tool now using the tool-calling format, not text or JSON in the reply, and keep going until the task is finished."
+        }
+        if work, !usedTools, has("write_file"), Self.looksUnfinished(text) {
+            return "(from the app) Don't stop to announce a plan. Do the work now with the tools, step by step, until the task is finished."
+        }
+        return nil
+    }
+
+    /// 「これからやります」で終わっていて、まだ何もしていなさそうな返事
+    static func looksUnfinished(_ text: String) -> Bool {
+        let tail = String(text.trimmingCharacters(in: .whitespacesAndNewlines).suffix(80))
+        return ["始めます", "作成します", "書き込みます", "進めます", "実行します", "作ります", "立てます", "Let me", "I will", "I'll", "Next,"].contains { tail.contains($0) }
+    }
+
     /// 返事が終わったときのフック
     private func runStopHooks(_ c: Conversation) async {
         let hooks = config.agent.hooks
@@ -294,7 +331,13 @@ public final class AgentRunner: @unchecked Sendable {
     }
 
     /// 道具を 1 回使い、結果の発言を返す
-    private func use(_ call: FunctionCall, approval: ApprovalMode, conversation: String) async -> StoredMessage {
+    private func use(_ original: FunctionCall, approval: ApprovalMode, conversation: String) async -> StoredMessage {
+        // 小さいモデルはスキルの名前を道具の名前として呼ぶことがある：use_skill として扱う
+        var call = original
+        if !tools.contains(where: { $0.spec.name == call.name }), tools.contains(where: { $0.spec.name == "use_skill" }),
+           context.skills.contains(where: { $0.name == call.name }) {
+            call = FunctionCall(id: call.id, name: "use_skill", arguments: JSON.object(["name": .string(call.name)]).text)
+        }
         func reply(_ text: String, _ use: ToolUse) -> StoredMessage {
             StoredMessage(role: "tool", text: Self.clip(text), toolCallID: call.id, toolName: call.name, toolUse: use)
         }
@@ -410,7 +453,9 @@ public final class AgentRunner: @unchecked Sendable {
             \n\nYou are working in the folder \(w.path). Paths are relative to it. \
             Carry out the task yourself with the tools: read files with read_file (never ask the user to show them), \
             change them with edit_file or write_file, and run commands with run_command to check your work. \
-            Keep changes small and focused. When done, briefly say what you changed and what you checked.
+            Keep changes small and focused. Never paste file contents or code into the reply instead of saving it: write it with write_file. \
+            Keep going on your own, one tool call after another, until the whole task is finished; don't stop to ask whether to continue. \
+            When done, briefly say what you changed and what you checked.
             """
             let items = ((try? FileManager.default.contentsOfDirectory(atPath: w.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
             if !items.isEmpty {

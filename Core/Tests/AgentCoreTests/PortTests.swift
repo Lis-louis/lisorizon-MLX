@@ -289,9 +289,9 @@ private func write(_ dir: URL, _ text: String) throws {
     }
     @Test func colorsCodeAndBold() {
         let out = run(["# T\n", "**b** `c`\n```\nx\n```"], color: true)
-        #expect(out.contains("\u{1B}[1;38;2;125;135;255mT"))      // 見出しは青紫の太字
-        #expect(out.contains("\u{1B}[1;38;2;245;196;92mb"))       // 太字は金
-        #expect(out.contains("\u{1B}[38;2;255;143;186mc"))        // インラインのコードは桜
-        #expect(out.contains("\u{1B}[38;2;150;210;130mx"))        // コードブロックは若葉
+        #expect(out.contains("\u{1B}[1;38;2;77;159;255mT"))       // 見出しは青の太字
+        #expect(out.contains("\u{1B}[1;38;2;240;245;255mb"))      // 太字は白
+        #expect(out.contains("\u{1B}[38;2;185;218;255mc"))        // インラインのコードはとても薄い青
+        #expect(out.contains("\u{1B}[38;2;158;201;255mx"))        // コードブロックは氷のような青
     }
 }
