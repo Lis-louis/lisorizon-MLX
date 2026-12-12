@@ -246,15 +246,18 @@ curl http://127.0.0.1:8081/v1/chat/completions -H 'Authorization: Bearer lsk-…
 
 ### For app developers
 
-Several apps can share lisorizon-MLX. To keep the Mac safe, the API may turn a request away instead of making it wait. Please handle these:
+Several apps can share lisorizon-MLX. Requests wait in a queue and are answered when their turn comes instead of being turned away (for up to 30 minutes).
+
+- While the AI is paused to protect the Mac, free memory is short, or another request is using the model, the request waits until things settle.
+- A model another app loaded is not unloaded until it has gone unused for the “Unload unused models after” time, so models don't keep reloading. A model last used by the same API key is swapped right away.
+- For `stream: true` requests, a comment line `: lisorizon queue reason=… position=… waited=…` arrives every 10 seconds while waiting (OpenAI clients skip it). Use a long client timeout (30 minutes or more).
+- `queue` in `GET /api/v1/status` lists waiting requests: model, reason (`queued`, `model_in_use`, `model_recently_used`, `memory`, `protection`) and seconds waited.
 
 | Status | `error.code` | Meaning |
 |---|---|---|
-| 503 | `protection_paused` | The AI is paused to protect the Mac (heat, swap, memory, battery). |
-| 503 | `memory_low` | Not enough free memory to load the model. |
-| 503 | `model_cooldown` | Models were just unloaded to protect the Mac; they won't be reloaded by apps for 5 minutes. |
-| 503 | `model_in_use` | Loading this model would unload one used in the last 2 minutes. |
+| 503 | `queue_timeout` | The turn did not come within 30 minutes. |
 | 429 | `too_many_requests` | The app already has 4 requests running or waiting (16 in total). |
+| 503 | `protection_paused`, `memory_low`, `model_cooldown`, `model_in_use` | Returned by 0.8.2 and earlier (newer versions wait instead). |
 
 - These replies carry a `Retry-After` header and `error.retry_after` (seconds). Wait at least that long before trying again; don't retry in a tight loop.
 - Requests in the same priority take turns between apps.
