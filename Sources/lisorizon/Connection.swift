@@ -3,8 +3,25 @@ import AppKit
 import Foundation
 import ServerCore
 
-/// 言葉（Mac の言語が日本語なら日本語）
-func L(_ ja: String, _ en: String) -> String { AgentRunner.say(ja, en) }
+/// 言葉：/lang で選んだ言語。"auto" なら Mac の言語が日本語なら日本語
+func L(_ ja: String, _ en: String) -> String {
+    switch CLILanguage.shared.code {
+    case "ja": ja
+    case "en": en
+    default: AgentRunner.say(ja, en)
+    }
+}
+
+/// 端末の言葉の選び（設定の cli.language）
+final class CLILanguage: @unchecked Sendable {
+    static let shared = CLILanguage()
+    private let lock = NSLock()
+    private var value = "auto"
+    var code: String {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue.lowercased().hasPrefix("ja") ? "ja" : newValue.lowercased().hasPrefix("en") ? "en" : "auto" } }
+    }
+}
 
 struct CLIError: Error, CustomStringConvertible {
     var description: String
@@ -127,28 +144,18 @@ enum Terminal {
 
     // MARK: 見た目（枠・線・アクセントの色・鈴のくるくる。Windows 版と同じ）
 
-    /// lisorizon の色（青紫）
-    static func accent(_ s: String) -> String { paint(s, "38;2;125;135;255") }
-    static func gray(_ s: String) -> String { paint(s, "38;2;140;140;150") }
+    /// lisorizon の青（#4D9FFF）
+    static func accent(_ s: String) -> String { paint(s, "38;2;77;159;255") }
+    /// 青みのある灰色（薄い所）
+    static func gray(_ s: String) -> String { paint(s, "38;2;125;139;166") }
     static func rgb(_ s: String, _ r: Int, _ g: Int, _ b: Int) -> String { paint(s, "38;2;\(r);\(g);\(b)") }
-    /// 鈴の金色・桜色・水色・若葉色
-    static func gold(_ s: String) -> String { rgb(s, 245, 196, 92) }
-    static func pink(_ s: String) -> String { rgb(s, 255, 143, 186) }
-    static func sky(_ s: String) -> String { rgb(s, 110, 200, 240) }
-    static func leaf(_ s: String) -> String { rgb(s, 150, 210, 130) }
-
-    /// 青紫から桜色へ、1 文字ずつ色を変える（太字）
-    static func gradient(_ s: String) -> String {
-        guard color else { return s }
-        let chars = Array(s), n = Double(max(chars.count, 2) - 1)
-        var out = ""
-        for (i, c) in chars.enumerated() {
-            let t = Double(i) / n
-            func mix(_ a: Double, _ b: Double) -> Int { Int(a + (b - a) * t) }
-            out += "\u{1B}[1;38;2;\(mix(125, 255));\(mix(135, 143));\(mix(255, 186))m\(c)"
-        }
-        return out + "\u{1B}[0m"
-    }
+    /// 白と青（名前は前のまま：gold = 文字の白、pink = とても薄い青、sky = 明るい青、leaf = 氷のような青）
+    static func gold(_ s: String) -> String { rgb(s, 240, 245, 255) }
+    static func pink(_ s: String) -> String { rgb(s, 185, 218, 255) }
+    static func sky(_ s: String) -> String { rgb(s, 125, 184, 255) }
+    static func leaf(_ s: String) -> String { rgb(s, 158, 201, 255) }
+    /// 送った言葉の帯（濃い紺の背景）
+    static func band(_ s: String) -> String { paint(s, "48;2;20;34;56") }
 
     /// 端末の幅（分からなければ 80）
     static var width: Int {
@@ -193,28 +200,14 @@ enum Terminal {
         return s + color("╰" + String(repeating: "─", count: inner + 2) + "╯")
     }
 
-    /// 端末いっぱいの細い線
-    /// 端末いっぱいの細い線（薄い青紫から薄い桜色へ）
-    static var rule: String {
-        let n = max(width - 1, 1)
-        guard color else { return String(repeating: "─", count: n) }
-        var out = ""
-        for i in 0..<n {
-            let t = Double(i) / Double(max(n, 1))
-            func mix(_ a: Double, _ b: Double) -> Int { Int(a + (b - a) * t) }
-            out += "\u{1B}[38;2;\(mix(85, 170));\(mix(90, 100));\(mix(170, 130))m─"
-        }
-        return out + "\u{1B}[0m"
-    }
+    /// 端末いっぱいの細い線（落ち着いた青）
+    static var rule: String { rgb(String(repeating: "─", count: max(width - 1, 1)), 47, 93, 158) }
 }
 
 /// 考えている間に回す印：鈴が鳴って、音が広がる
 final class Spinner: @unchecked Sendable {
-    static let frames = ["     ", " ·   ", " ·∘  ", " ·∘○ ", "  ∘○ ", "   ○ ", "     ", "     "]
-    /// 波紋は 1 文字ずつ色を変える（桜・青紫・水色）
-    static func ripple(_ f: String) -> String {
-        f.enumerated().map { k, c in k % 3 == 1 ? Terminal.accent(String(c)) : k % 3 == 2 ? Terminal.sky(String(c)) : Terminal.pink(String(c)) }.joined()
-    }
+    /// 鈴の左右に広がる波紋
+    static let frames: [(String, String)] = [("  ", "  "), (" (", ") "), ("((", "))"), ("( ", " )"), ("  ", "  "), ("  ", "  ")]
     private let lock = NSLock()
     private var stopped = false
     private let done = DispatchSemaphore(value: 0)
@@ -229,8 +222,9 @@ final class Spinner: @unchecked Sendable {
             var i = 0
             while !s.lock.withLock({ s.stopped }) {
                 let secs = Int(Date().timeIntervalSince(t0))
-                let line = "\r\u{1B}[2K🔔" + ripple(frames[i % frames.count]) + " " + Terminal.gold(label) + " "
-                    + Terminal.gray("(\(secs)s · " + L("Ctrl-C で止める", "Ctrl-C to stop") + ")")
+                let (l, r) = frames[i % frames.count]
+                let line = "\r\u{1B}[2K" + Terminal.accent(l) + "🔔" + Terminal.accent(r) + " " + Terminal.sky(label) + " "
+                    + Terminal.gray("\(secs)s · " + L("Ctrl-C で止める", "Ctrl-C to stop"))
                 FileHandle.standardError.write(Data(line.utf8))
                 i += 1
                 Thread.sleep(forTimeInterval: 0.12)

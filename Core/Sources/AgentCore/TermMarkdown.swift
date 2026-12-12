@@ -21,12 +21,12 @@ public struct TermMarkdown: Sendable {
     func rgb(_ s: String, _ r: Int, _ g: Int, _ b: Int, bold: Bool = false) -> String {
         color ? "\u{1B}[\(bold ? "1;" : "")38;2;\(r);\(g);\(b)m\(s)\u{1B}[0m" : s
     }
-    func accent(_ s: String, bold: Bool = false) -> String { rgb(s, 125, 135, 255, bold: bold) }
-    func gold(_ s: String, bold: Bool = false) -> String { rgb(s, 245, 196, 92, bold: bold) }
-    func pink(_ s: String) -> String { rgb(s, 255, 143, 186) }
-    func sky(_ s: String) -> String { rgb(s, 110, 200, 240) }
-    func leaf(_ s: String) -> String { rgb(s, 150, 210, 130) }
-    func gray(_ s: String) -> String { rgb(s, 140, 140, 150) }
+    func accent(_ s: String, bold: Bool = false) -> String { rgb(s, 77, 159, 255, bold: bold) }
+    func gold(_ s: String, bold: Bool = false) -> String { rgb(s, 240, 245, 255, bold: bold) }  // 白×青：名前はそのまま、色は白
+    func pink(_ s: String) -> String { rgb(s, 185, 218, 255) }  // とても薄い青
+    func sky(_ s: String) -> String { rgb(s, 125, 184, 255) }
+    func leaf(_ s: String) -> String { rgb(s, 158, 201, 255) }  // 氷のような青（コード）
+    func gray(_ s: String) -> String { rgb(s, 125, 139, 166) }
 
     private func style(_ s: String) -> String {
         if fence { return leaf(s) }

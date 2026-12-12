@@ -26,10 +26,10 @@ final class CLIHost: AgentHost, @unchecked Sendable {
         if parts.count >= 2 {
             let what = parts.dropFirst().joined(separator: ": ").trimmingCharacters(in: .whitespaces)
             if !what.isEmpty {
-                return Terminal.bold(Terminal.accent(parts[0].trimmingCharacters(in: .whitespaces))) + Terminal.gray("(") + Terminal.sky(Terminal.fit(what, 70)) + Terminal.gray(")")
+                return Terminal.bold(Terminal.gold(parts[0].trimmingCharacters(in: .whitespaces))) + " " + Terminal.gray("(") + Terminal.gray(Terminal.fit(what, 70)) + Terminal.gray(")")
             }
         }
-        return Terminal.bold(Terminal.accent(summary))
+        return Terminal.bold(Terminal.gold(summary))
     }
 
     func approve(_ r: ApprovalRequest) async -> ApprovalDecision {
@@ -41,7 +41,7 @@ final class CLIHost: AgentHost, @unchecked Sendable {
         endLine()
         let head = L("🔔 許可が必要です", "🔔 Permission needed")
         let what = Terminal.fit(r.summary, Terminal.width - 8)
-        Terminal.err(Terminal.boxed([(head, Terminal.bold(Terminal.yellow(head))), (what, what)], Terminal.yellow))
+        Terminal.err(Terminal.boxed([(head, Terminal.bold(Terminal.gold(head))), (what, what)], Terminal.accent))
         if let d = r.detail, !d.isEmpty {
             let lines = d.components(separatedBy: "\n")
             let shown = lines.prefix(60).joined(separator: "\n")
@@ -75,8 +75,8 @@ final class CLIHost: AgentHost, @unchecked Sendable {
             if !th.isEmpty, showThinking {
                 stopSpinner()
                 lock.withLock {
-                    if !thinking { Terminal.out(Terminal.rgb("∘", 180, 160, 230) + " "); thinking = true }
-                    Terminal.out(Terminal.rgb(th.replacingOccurrences(of: "\n", with: "\n  "), 150, 145, 175))
+                    if !thinking { Terminal.out(Terminal.sky("∘") + " "); thinking = true }
+                    Terminal.out(Terminal.rgb(th.replacingOccurrences(of: "\n", with: "\n  "), 130, 145, 175))
                 }
             }
             if !text.isEmpty {
@@ -95,9 +95,9 @@ final class CLIHost: AgentHost, @unchecked Sendable {
         case .append(let m) where m.role == "tool":
             endLine()
             let status = m.toolUse?.status
-            let dot = status == .done ? Terminal.green("●") : status == .denied ? Terminal.yellow("●") : Terminal.red("●")
+            let dot = status == .done ? Terminal.accent("●") : status == .denied ? Terminal.yellow("●") : Terminal.red("●")
             Terminal.err(dot + " " + Self.toolTitle(m.toolUse?.summary ?? m.toolName ?? ""))
-            let corner = Terminal.accent("  ╰─ "), pad = "     "
+            let corner = Terminal.gray("  └ "), pad = "    "
             if m.toolName == "update_plan", status == .done {
                 let rows = UpdatePlanTool.parse(m.text).map { r in
                     r.mark == "x" ? Terminal.leaf("☒") + " " + Terminal.gray(r.step)

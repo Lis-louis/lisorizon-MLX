@@ -135,6 +135,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
         public var launchApp = true
         /// 端末で考えた過程を見せる
         public var showThinking = false
+        /// 端末の言葉："auto"（Mac に合わせる）・"ja"・"en"
+        public var language = "auto"
         public init() {}
     }
     public struct Profile: Codable, Sendable, Equatable {
@@ -310,6 +312,7 @@ extension AppConfig.CLI {
         let c = try decoder.container(keyedBy: CodingKeys.self), d = Self()
         launchApp = try c.decodeIfPresent(Bool.self, forKey: .launchApp) ?? d.launchApp
         showThinking = try c.decodeIfPresent(Bool.self, forKey: .showThinking) ?? d.showThinking
+        language = try c.decodeIfPresent(String.self, forKey: .language) ?? d.language
     }
 }
 extension MCPServer {
