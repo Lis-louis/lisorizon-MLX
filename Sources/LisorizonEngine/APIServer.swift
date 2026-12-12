@@ -134,12 +134,15 @@ public final class APIServer: @unchecked Sendable {
                 await s.reply(200, OpenAIJSON.models(list.filter { caller.may(use: $0.0) }))
             case ("POST", "/v1/chat/completions"):
                 var chat = try ChatRequest(json: r.body)
-                if let p = context.paused() { throw APIError(503, p.reason, code: APIError.protectionPaused, retryAfter: p.retryAfter) }
                 if let m = chat.model, !caller.may(use: m) { throw APIError(403, "this API key cannot use the model '\(m)'") }
                 if let cap = caller.maxTokens { chat.maxTokens = min(chat.maxTokens ?? cap, cap) }
                 try admission.enter(caller.owner)
                 defer { admission.leave(caller.owner) }
-                let lease = try await pool.lease(chat.model, autoLoad: caller.autoLoad ?? access.autoLoad, fromApp: true)
+                // キュー：待っている間（保護で止まっている・モデルの順番待ち）も、ストリームなら知らせを流して接続を保つ
+                let alive = chat.stream ? keepAlive(s, model: chat.model) : nil
+                defer { alive?.cancel() }
+                try await waitWhilePaused()
+                let lease = try await pool.lease(chat.model, autoLoad: caller.autoLoad ?? access.autoLoad, fromApp: true, owner: caller.name == nil ? nil : caller.owner)
                 do {
                     // 名前を書かずに頼んだときも、使ってよいモデルか確かめる
                     if !caller.may(use: lease.engine.name) { throw APIError(403, "this API key cannot use the model '\(lease.engine.name)'") }
@@ -149,11 +152,11 @@ public final class APIServer: @unchecked Sendable {
                 await pool.release(lease)
             case ("POST", "/v1/embeddings"):
                 let req = try EmbeddingRequest(json: r.body)
-                if let p = context.paused() { throw APIError(503, p.reason, code: APIError.protectionPaused, retryAfter: p.retryAfter) }
+                try await waitWhilePaused()
                 if let m = req.model, !caller.may(use: m) { throw APIError(403, "this API key cannot use the model '\(m)'") }
                 try admission.enter(caller.owner)
                 defer { admission.leave(caller.owner) }
-                let lease = try await pool.leaseEmbedder(req.model, autoLoad: caller.autoLoad ?? access.autoLoad, fromApp: true)
+                let lease = try await pool.leaseEmbedder(req.model, autoLoad: caller.autoLoad ?? access.autoLoad, fromApp: true, owner: caller.name == nil ? nil : caller.owner)
                 do {
                     if !caller.may(use: lease.embedder.name) { throw APIError(403, "this API key cannot use the model '\(lease.embedder.name)'") }
                     let result = try await lease.embedder.embed(req.input, priority: caller.priority, owner: caller.owner)
@@ -167,8 +170,8 @@ public final class APIServer: @unchecked Sendable {
                 guard caller.canManage else { throw APIError(403, "this API key cannot load or unload models") }
                 guard let name = try ManageRequest(json: r.body).model else { throw APIError(400, "model is required") }
                 guard caller.may(use: name) else { throw APIError(403, "this API key cannot use the model '\(name)'") }
-                if let p = context.paused() { throw APIError(503, p.reason, code: APIError.protectionPaused, retryAfter: p.retryAfter) }
-                try await pool.load(name, fromApp: true)
+                try await waitWhilePaused()
+                try await pool.load(name, fromApp: true, owner: caller.name == nil ? nil : caller.owner)
                 await s.reply(200, OpenAIJSON.data(await status().any as? [String: Any] ?? [:]))
             case ("POST", "/api/v1/models/pull"):
                 guard caller.canManage else { throw APIError(403, "this API key cannot download models") }
@@ -188,9 +191,14 @@ public final class APIServer: @unchecked Sendable {
                 await s.reply(200, OpenAIJSON.data(await context.reclaim(req.needGB).any as? [String: Any] ?? [:]))
             default: throw APIError(404, "not found")
             }
-        } catch let e as APIError { await s.reply(e.status, OpenAIJSON.error(e), retryAfter: e.retryAfter) }
+        } catch let e as APIError {
+            // 順番待ちの知らせでストリームを始めていたら、失敗は error の出来事として伝える
+            if await s.streamStarted { await s.streamError(e) } else { await s.reply(e.status, OpenAIJSON.error(e), retryAfter: e.retryAfter) }
+        }
         catch is CancellationError { s.connection.cancel() }
-        catch { await s.reply(500, OpenAIJSON.error(APIError(500, "generation failed"))) }
+        catch {
+            if await s.streamStarted { await s.streamError(APIError(500, "generation failed")) } else { await s.reply(500, OpenAIJSON.error(APIError(500, "generation failed"))) }
+        }
     }
 
     private func status() async -> JSON {
@@ -207,7 +215,35 @@ public final class APIServer: @unchecked Sendable {
         }
         return .object(["version": .string(context.version), "protection": context.protection(), "models": .array(models),
                         "recent": (await pool.recent).map { .string($0) } ?? .null,
-                        "waiting": .int(await pool.gate.waitingCount), "requests": .int(admission.running), "download": context.download()])
+                        "waiting": .int(await pool.gate.waitingCount),
+                        "queue": .array(await pool.queued.map { .object(["model": .string($0.model), "reason": .string($0.reason.rawValue), "waited_s": .int(Int($0.waited))]) }), "requests": .int(admission.running), "download": context.download()])
+    }
+
+    /// Mac の保護で止まっている間は、断らずに待つ（キュー）。待ちすぎたら断る
+    private func waitWhilePaused() async throws {
+        let started = Date()
+        while let p = context.paused() {
+            if Date().timeIntervalSince(started) > LoadQueue.maxWait { throw APIError(503, p.reason, code: APIError.protectionPaused, retryAfter: p.retryAfter) }
+            try await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    /// 順番を待っている間、3 秒たったらストリームを始め、10 秒ごとに知らせ（SSE のコメント行）を流す。相手の待ち時間切れを防ぐ
+    private func keepAlive(_ s: Session, model: String?) -> Task<Void, Never> {
+        let pool = context.pool, paused = context.paused
+        return Task {
+            let started = Date()
+            try? await Task.sleep(for: .seconds(3))
+            while !Task.isCancelled {
+                let waited = Date().timeIntervalSince(started)
+                let (position, reason): (Int, LoadQueue.Reason)
+                if paused() != nil { (position, reason) = (1, .protection) }
+                else if let q = await pool.queuePosition(model) { (position, reason) = q }
+                else { (position, reason) = (await pool.gate.waitingCount + 1, .modelInUse) }
+                guard !Task.isCancelled, (try? await s.startStream()) != nil, (try? await s.sendIfStreaming(LoadQueue.keepAlive(reason, position: position, waited: waited))) != nil else { return }
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
     }
 
     private func complete(_ chat: ChatRequest, _ engine: Engine, _ priority: Priority, _ owner: String, _ s: Session) async throws {
@@ -228,10 +264,13 @@ public final class APIServer: @unchecked Sendable {
             }
             return
         }
-        try await s.send(Data("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n".utf8))
+        try await s.startStream()
         do {
             try await s.send(OpenAIJSON.chunk(id: id, model: model, created: created, delta: ["role": "assistant", "content": ""]))
+            // 生成の順番（ほかの頼みの生成が終わるの）を待つ間も、最初の出来事までは順番待ちの知らせを流し続ける
+            var first = true
             for try await event in engine.generate(chat, pacer: pacer, priority: priority, owner: owner) {
+                if first { first = false; await s.endWaiting() }
                 switch event {
                 case .text(let t): try await s.send(OpenAIJSON.chunk(id: id, model: model, created: created, delta: ["content": t]))
                 case .reasoning(let t): try await s.send(OpenAIJSON.chunk(id: id, model: model, created: created, delta: ["reasoning_content": t]))
@@ -257,6 +296,23 @@ private final class Session: @unchecked Sendable {
     var task: Task<Void, Never>? { get { lock.withLock { stored } } set { lock.withLock { stored = newValue } } }
     init(_ c: NWConnection) { connection = c }
 
+    /// ストリームの見出しを送った（順番待ちの知らせか、返事の始まりで）。見出しは 1 度だけ。順番待ちの知らせと返事が混ざらないよう、送るのは 1 つずつ
+    private let stream = StreamState()
+    var streamStarted: Bool { get async { await stream.started } }
+    func startStream() async throws {
+        try await stream.once { try await self.send(Data("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n".utf8)) }
+    }
+    /// 順番待ちの知らせを送る（返事が始まっていたら送らない）
+    func sendIfStreaming(_ data: Data) async throws {
+        try await stream.whileWaiting { try await self.send(data) }
+    }
+    /// 返事が始まった：これより後は順番待ちの知らせを送らない
+    func endWaiting() async { await stream.endWaiting() }
+    func streamError(_ e: APIError) async {
+        await stream.endWaiting()
+        do { try await send(OpenAIJSON.event(OpenAIJSON.error(e))); try await send(OpenAIJSON.doneEvent); finish() } catch { connection.cancel() }
+    }
+
     func send(_ data: Data) async throws {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
             connection.send(content: data, completion: .contentProcessed { @Sendable e in
@@ -276,6 +332,22 @@ private final class Session: @unchecked Sendable {
         let head = "HTTP/1.1 \(status) \(names[status] ?? "Error")\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\n\(retry)Connection: close\r\n\r\n"
         do { try await send(Data(head.utf8) + body); finish() } catch { connection.cancel() }
     }
+}
+
+/// ストリームの見出しと、順番待ちの知らせの送り分け
+private actor StreamState {
+    private(set) var started = false
+    private var waiting = true
+    func once(_ send: @Sendable () async throws -> Void) async throws {
+        guard !started else { return }
+        started = true
+        try await send()
+    }
+    func whileWaiting(_ send: @Sendable () async throws -> Void) async throws {
+        guard waiting else { return }
+        try await send()
+    }
+    func endWaiting() { waiting = false }
 }
 
 private final class Once: @unchecked Sendable {

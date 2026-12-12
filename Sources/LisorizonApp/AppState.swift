@@ -239,7 +239,9 @@ struct PendingApproval: Identifiable {
             String(format: L("空いているメモリが足りないため、読み込みませんでした（要るのは約 %.0f GB、空きは %.0f GB）。ほかのアプリを閉じてから試してください。",
                              "Not enough free memory, so the model was not loaded (needs about %.0f GB, %.0f GB free). Close other apps and try again."), need, free)
         }, reclaim: { [weak self] short in await self?.autoReclaim(short) ?? 0 },
-        largeGB: memoryGB * Self.largeShare, contextMode: config.chat.contextMode, contextTokens: config.chat.contextTokens, growForWork: config.chat.growForWork)
+        largeGB: memoryGB * Self.largeShare, contextMode: config.chat.contextMode, contextTokens: config.chat.contextTokens, growForWork: config.chat.growForWork,
+        // キューで待つほかのアプリの頼みは、ほかのアプリのモデルが「使っていないモデルを降ろす」時間で自然に降りるまで待つ
+        appKeepSeconds: Double(max(config.models.unloadAfterMinutes, 1) * 60))
         let pool = self.pool
         Task { await pool.setPolicy(policy) }
     }

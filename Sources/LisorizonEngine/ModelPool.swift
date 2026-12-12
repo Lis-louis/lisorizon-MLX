@@ -56,12 +56,15 @@ public actor ModelPool {
         public var contextMode: ContextMode
         public var contextTokens: Int
         public var growForWork: Bool
+        /// ほかのアプリの頼みでは、これより最近使ったモデルを降ろさない（秒）。「使っていないモデルを降ろす」時間にそろえる
+        public var appKeepSeconds: Double
         public init(budgetGB: Double, vision: @escaping @Sendable (String) -> Bool? = { _ in nil }, blocker: @escaping @Sendable () -> String? = { nil },
                     available: @escaping @Sendable () -> Double? = { nil },
                     lowMemory: @escaping @Sendable (Double, Double) -> String = { String(format: "not enough free memory: the model needs about %.0f GB, but %.0f GB is free", $0, $1) },
                     reclaim: @escaping @Sendable (Double) async -> Double = { _ in 0 },
                     largeGB: Double = .infinity,
-                    contextMode: ContextMode = .auto, contextTokens: Int = 16_384, growForWork: Bool = true) {
+                    contextMode: ContextMode = .auto, contextTokens: Int = 16_384, growForWork: Bool = true, appKeepSeconds: Double = ModelPool.keepRecentSeconds) {
+            self.appKeepSeconds = appKeepSeconds
             self.largeGB = largeGB; self.reclaim = reclaim
             self.budgetGB = budgetGB; self.vision = vision; self.blocker = blocker; self.available = available; self.lowMemory = lowMemory
             self.contextMode = contextMode; self.contextTokens = contextTokens; self.growForWork = growForWork
@@ -76,6 +79,8 @@ public actor ModelPool {
         var lastUsed: Double
         /// 最後に使った時刻（起動してからの秒）
         var usedAt = ProcessInfo.processInfo.systemUptime
+        /// 最後に使ったアプリ（API の頼みの owner。アプリの画面なら nil）
+        var owner: String?
         /// 読み込み終わったか
         var ready: Bool { engine != nil || embedder != nil }
         var busy: Bool { !leases.isEmpty || engine?.busy == true || embedder?.busy == true || !ready }
@@ -133,7 +138,7 @@ public actor ModelPool {
     /// - name が nil なら、最後に使った読み込み済みのモデル。
     /// - autoLoad なら、読み込まれていないモデルを読み込む（要れば使っていないモデルを降ろす）。
     /// - fromApp（ほかのアプリの頼み）なら、保護で降ろした直後は読み込まず、最近使ったモデルを入れ替えない
-    public func lease(_ name: String?, autoLoad: Bool, fromApp: Bool = false) async throws -> Lease {
+    public func lease(_ name: String?, autoLoad: Bool, fromApp: Bool = false, owner: String? = nil) async throws -> Lease {
         let started = ProcessInfo.processInfo.systemUptime
         while true {
             try Task.checkCancellation()
@@ -146,23 +151,25 @@ public actor ModelPool {
             }
             if var slot = slots[want], let engine = slot.engine {
                 let ticket = UUID()
-                slot.leases.insert(ticket); clock += 1; slot.lastUsed = clock; slot.usedAt = ProcessInfo.processInfo.systemUptime
+                slot.leases.insert(ticket); clock += 1; slot.lastUsed = clock; slot.usedAt = ProcessInfo.processInfo.systemUptime; slot.owner = owner
                 slots[want] = slot
                 return Lease(engine: engine, ticket: ticket)
             }
             if slots[want] == nil {
                 guard autoLoad else { throw APIError(404, "model '\(want)' is not loaded") }
-                try await load(want, fromApp: fromApp)
+                try await load(want, fromApp: fromApp, owner: owner)
             } else {
                 // ほかの頼みが読み込んでいる
                 try await Task.sleep(for: .milliseconds(200))
             }
-            if ProcessInfo.processInfo.systemUptime - started > Self.maxWait { throw APIError(503, "timed out waiting for the model") }
+            if ProcessInfo.processInfo.systemUptime - started > (fromApp ? LoadQueue.maxWait : Self.maxWait) {
+                throw APIError(503, "timed out waiting for the model", code: APIError.queueTimeout, retryAfter: 60)
+            }
         }
     }
 
     /// 埋め込みに使うモデルを借りる。name が nil なら、読み込み済みの埋め込みのモデル、無ければこの Mac にある埋め込みのモデルが 1 つだけならそれ
-    public func leaseEmbedder(_ name: String?, autoLoad: Bool, fromApp: Bool = false) async throws -> EmbedLease {
+    public func leaseEmbedder(_ name: String?, autoLoad: Bool, fromApp: Bool = false, owner: String? = nil) async throws -> EmbedLease {
         let started = ProcessInfo.processInfo.systemUptime
         let embedders = catalog.filter { $0.kind == .embedding }
         let want: String
@@ -177,17 +184,19 @@ public actor ModelPool {
             try Task.checkCancellation()
             if var slot = slots[want], let embedder = slot.embedder {
                 let ticket = UUID()
-                slot.leases.insert(ticket); clock += 1; slot.lastUsed = clock; slot.usedAt = ProcessInfo.processInfo.systemUptime
+                slot.leases.insert(ticket); clock += 1; slot.lastUsed = clock; slot.usedAt = ProcessInfo.processInfo.systemUptime; slot.owner = owner
                 slots[want] = slot
                 return EmbedLease(embedder: embedder, ticket: ticket)
             }
             if slots[want] == nil {
                 guard autoLoad else { throw APIError(404, "model '\(want)' is not loaded") }
-                try await load(want, fromApp: fromApp)
+                try await load(want, fromApp: fromApp, owner: owner)
             } else {
                 try await Task.sleep(for: .milliseconds(200))
             }
-            if ProcessInfo.processInfo.systemUptime - started > Self.maxWait { throw APIError(503, "timed out waiting for the model") }
+            if ProcessInfo.processInfo.systemUptime - started > (fromApp ? LoadQueue.maxWait : Self.maxWait) {
+                throw APIError(503, "timed out waiting for the model", code: APIError.queueTimeout, retryAfter: 60)
+            }
         }
     }
 
@@ -202,46 +211,85 @@ public actor ModelPool {
         }
     }
 
-    /// 読み込む（もう読み込んであれば何もしない）。メモリが足りなければ、使っていないモデルを降ろし、使い中なら空くのを待つ
-    public func load(_ name: String, fromApp: Bool = false) async throws {
+    /// 読み込む（もう読み込んであれば何もしない）。メモリが足りなければ、使っていないモデルを降ろし、使い中なら空くのを待つ。
+    /// ほかのアプリの頼み（fromApp）はキューに並び、断らずに順番が来るまで待つ：ほかのアプリが読み込んだモデルは、
+    /// 使われずに「使っていないモデルを降ろす」時間（policy.appKeepSeconds）がたつまで降ろさない。保護・空きメモリで止まっているときも待つ
+    public func load(_ name: String, fromApp: Bool = false, owner: String? = nil) async throws {
         guard let info = catalog.first(where: { $0.name == name }) else { throw APIError(404, "model '\(name)' was not found") }
-        if fromApp, slots[name] == nil, now < cooldownUntil {
-            throw APIError(503, "models were just unloaded to protect this Mac; try again later", code: APIError.modelCooldown, retryAfter: Int((cooldownUntil - now).rounded(.up)))
+        let started = now
+        let ticket = UUID()
+        queue.append(QueuedLoad(id: ticket, model: name, reason: .queued, since: started))
+        defer { queue.removeAll { $0.id == ticket } }
+        func note(_ r: LoadQueue.Reason) { if let i = queue.firstIndex(where: { $0.id == ticket }) { queue[i].reason = r } }
+        // 読み込みは 1 つずつ（同時に読むとメモリが一度に増える）。待つ間は順番を手放し、アプリの画面からの読み込みを止めない
+        var holding = false
+        func take() async throws {
+            guard !holding else { return }
+            try await loads.enter(fromApp ? .normal : .high)
+            holding = true
         }
-        // 読み込みは 1 つずつ（同時に読むとメモリが一度に増える）
-        try await loads.enter()
-        defer { Task { await self.loads.leave() } }
-        let started = ProcessInfo.processInfo.systemUptime
+        func drop() { if holding { holding = false; Task { await self.loads.leave() } } }
+        defer { drop() }
+        /// 待つ（待ちすぎなら断る）
+        func pause(_ step: LoadQueue.Step) async throws {
+            switch step {
+            case .wait(let r, let seconds): note(r); drop(); try await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
+            case .fail(let e): throw e
+            default: break
+            }
+        }
+        // 保護のために降ろした直後は、ほかのアプリの頼みで読み込み直さない（待つ）
+        while fromApp, slots[name] == nil, now < cooldownUntil {
+            try await pause(LoadQueue.blocked(.protection, error: APIError(503, "models were just unloaded to protect this Mac"), fromApp: true, waited: now - started))
+        }
+        var reclaimed = false
         while true {
             try Task.checkCancellation()
             if slots[name] != nil { return }
-            let entries = slots.values.map { PoolEntry(name: $0.info.name, gb: $0.info.gb, busy: $0.busy, lastUsed: $0.lastUsed, idleSeconds: now - $0.usedAt,
+            try await take()
+            if slots[name] != nil { return }
+            if fromApp, now < cooldownUntil {
+                try await pause(LoadQueue.blocked(.protection, error: APIError(503, "models were just unloaded to protect this Mac"), fromApp: true, waited: now - started))
+                continue
+            }
+            // 同じアプリが最後に使ったモデルは、待たずに入れ替えてよい（自分のモデルを替えるだけなので）
+            let entries = slots.values.map { PoolEntry(name: $0.info.name, gb: $0.info.gb, busy: $0.busy, lastUsed: $0.lastUsed,
+                                                       idleSeconds: owner != nil && $0.owner == owner ? .infinity : now - $0.usedAt,
                                                        companion: $0.info.kind == .embedding) }
-            switch PoolPlanner.plan(want: name, wantGB: info.gb, loaded: entries, budgetGB: policy.budgetGB,
-                                    largeGB: policy.largeGB, keepRecentSeconds: fromApp ? Self.keepRecentSeconds : 0, companion: info.kind == .embedding) {
+            let plan = PoolPlanner.plan(want: name, wantGB: info.gb, loaded: entries, budgetGB: policy.budgetGB,
+                                        largeGB: policy.largeGB, keepRecentSeconds: fromApp ? policy.appKeepSeconds : 0, companion: info.kind == .embedding)
+            let step = LoadQueue.step(plan, fromApp: fromApp, waited: now - started)
+            switch step {
             case .ready: return
-            case .tooLarge: throw APIError(400, "the model '\(name)' is too large for the memory limit")
-            case .tooSoon(let wait):
-                throw APIError(503, "another model is in use; try again later", code: APIError.modelInUse, retryAfter: Int(wait.rounded(.up)))
-            case .wait:
-                if ProcessInfo.processInfo.systemUptime - started > Self.maxWait { throw APIError(503, "timed out waiting for memory") }
-                try await Task.sleep(for: .milliseconds(500))
+            case .fail(let e):
+                if case .tooLarge = plan { throw APIError(400, "the model '\(name)' is too large for the memory limit") }
+                throw e
+            case .wait: try await pause(step)
             case .load(let evict):
                 // 降ろした分は、すぐには空きの数に出ないことがあるので足しておく
                 let freed = evict.compactMap { slots[$0]?.info.gb }.reduce(0) { $0 + PoolPlanner.cost($1) }
                 for e in evict { await unload(e) }
-                if let why = policy.blocker() { throw APIError(503, why, code: APIError.memoryLow, retryAfter: 60) }
+                if let why = policy.blocker() {
+                    try await pause(LoadQueue.blocked(.protection, error: APIError(503, why, code: APIError.memoryLow, retryAfter: 60), fromApp: fromApp, waited: now - started))
+                    continue
+                }
                 // 割合の上限に収まっても、ほかのアプリが使っていて本当の空きが足りなければ読み込まない（スワップを防ぐ）
                 let need = PoolPlanner.cost(info.gb) + PoolPlanner.reserveGB
                 if var free = policy.available(), need > free + freed {
-                    // 使っていないプログラムを閉じて空けられれば、空いた分で読み込む
-                    if await policy.reclaim(need - free - freed) > 0, let after = policy.available() { free = after }
+                    // 使っていないプログラムを閉じて空けられれば、空いた分で読み込む（1 つの頼みにつき 1 回だけ）
+                    if !reclaimed {
+                        reclaimed = true
+                        if await policy.reclaim(need - free - freed) > 0, let after = policy.available() { free = after }
+                    }
                     if need > free + freed {
-                        throw APIError(503, policy.lowMemory(need, free + freed), code: APIError.memoryLow, retryAfter: 60)
+                        try await pause(LoadQueue.blocked(.memory, error: APIError(503, policy.lowMemory(need, free + freed), code: APIError.memoryLow, retryAfter: 60),
+                                                          fromApp: fromApp, waited: now - started))
+                        continue
                     }
                 }
+                note(.queued)
                 clock += 1
-                slots[name] = Slot(info: info, engine: nil, lastUsed: clock)
+                slots[name] = Slot(info: info, engine: nil, lastUsed: clock, owner: owner)
                 do {
                     if info.kind == .embedding {
                         let embedder = try await Embedder(name: name, directory: info.url, gate: gate)
@@ -258,6 +306,24 @@ public actor ModelPool {
                 return
             }
         }
+    }
+
+    /// 読み込みの順番を待っている頼み（status で見せる）
+    public struct QueuedLoad: Sendable {
+        public let id: UUID
+        public let model: String
+        public var reason: LoadQueue.Reason
+        public let since: Double
+    }
+    private var queue: [QueuedLoad] = []
+    /// 待っている頼み：(モデル, 理由, 待った秒数)。先に来た順
+    public var queued: [(model: String, reason: LoadQueue.Reason, waited: Double)] {
+        queue.map { ($0.model, $0.reason, now - $0.since) }
+    }
+    /// このモデルを待っている頼みの、列の中の位置（1 から）と理由。並んでいなければ nil
+    public func queuePosition(_ model: String?) -> (position: Int, reason: LoadQueue.Reason)? {
+        guard let i = queue.firstIndex(where: { model == nil || $0.model == model }) else { return nil }
+        return (i + 1, queue[i].reason)
     }
 
     /// 降ろす。生成中なら取り消して、終わるのを待つ

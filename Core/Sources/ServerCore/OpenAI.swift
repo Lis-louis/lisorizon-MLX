@@ -18,6 +18,7 @@ public struct APIError: Error, Sendable, Equatable {
     public static let modelCooldown = "model_cooldown"
     /// 使ったばかりのモデルなので、まだ入れ替えられない
     public static let modelInUse = "model_in_use"
+    public static let queueTimeout = "queue_timeout"
     /// 待っている頼みが多すぎる
     public static let tooManyRequests = "too_many_requests"
 }

@@ -150,3 +150,66 @@ public final class Admission: @unchecked Sendable {
     }
     public var running: Int { lock.withLock { sum } }
 }
+
+/// モデルを読み込む順番待ち（キュー）。ほかのアプリの頼みは、断らずに順番が来るまで待つ（必ず実行する）。
+/// ほかのアプリが読み込んだモデルは、使われずに「使っていないモデルを降ろす」時間がたって自然に降りるまで待ち、無理に降ろさない
+public enum LoadQueue {
+    /// 待っている理由
+    public enum Reason: String, Sendable, Equatable {
+        /// 前の頼みが読み込み中（列に並んでいる）
+        case queued
+        /// 使い中のモデルが空くのを待つ
+        case modelInUse = "model_in_use"
+        /// ほかのアプリが最近使ったモデルが、使われずに降りるのを待つ
+        case modelRecentlyUsed = "model_recently_used"
+        /// 空きメモリが足りない
+        case memory
+        /// Mac の保護（熱・メモリ）で止まっている・降ろした直後
+        case protection
+    }
+
+    public enum Step: Sendable, Equatable {
+        /// 読み込んでよい（evict を降ろしてから）
+        case load(evict: [String])
+        /// もう読み込んである
+        case ready
+        /// 待ってから見直す
+        case wait(Reason, seconds: Double)
+        /// 待っても読み込めない（大きすぎる・待ちすぎ・アプリの中の頼み）
+        case fail(APIError)
+    }
+
+    /// ほかのアプリの頼みが待つ上限（秒）。モデルが降りるのを待っても、ふつうはこの中に収まる
+    public static let maxWait: Double = 1800
+    /// アプリの中の頼み（画面・CLI ではない）が待つ上限（秒。今までと同じ）
+    public static let inAppMaxWait: Double = 600
+
+    /// 入れ替えの計画を、キューで待つか進むかにする
+    public static func step(_ plan: PoolPlan, fromApp: Bool, waited: Double) -> Step {
+        switch plan {
+        case .ready: return .ready
+        case .load(let evict): return .load(evict: evict)
+        case .tooLarge: return .fail(APIError(400, "the model is too large for the memory limit"))
+        case .wait: return waitOrFail(.modelInUse, seconds: 0.5, fromApp: fromApp, waited: waited)
+        case .tooSoon(let s): return waitOrFail(.modelRecentlyUsed, seconds: min(max(s, 0.5), 5), fromApp: fromApp, waited: waited)
+        }
+    }
+
+    /// 読み込もうとしたが、保護・空きメモリで止められたとき。ほかのアプリの頼みは待つ。アプリの中の頼みは今までどおり断る
+    public static func blocked(_ reason: Reason, error: APIError, fromApp: Bool, waited: Double) -> Step {
+        guard fromApp else { return .fail(error) }
+        return waitOrFail(reason, seconds: 5, fromApp: true, waited: waited)
+    }
+
+    static func waitOrFail(_ r: Reason, seconds: Double, fromApp: Bool, waited: Double) -> Step {
+        if waited > (fromApp ? maxWait : inAppMaxWait) {
+            return .fail(APIError(503, "waited too long for the model (\(r.rawValue)); try again later", code: APIError.queueTimeout, retryAfter: 60))
+        }
+        return .wait(r, seconds: seconds)
+    }
+
+    /// 待っている頼みの、ストリームに流す知らせ（SSE のコメント行。OpenAI の読み手は読み飛ばす）
+    public static func keepAlive(_ r: Reason, position: Int, waited: Double) -> Data {
+        Data(": lisorizon queue reason=\(r.rawValue) position=\(position) waited=\(Int(waited))\n\n".utf8)
+    }
+}
