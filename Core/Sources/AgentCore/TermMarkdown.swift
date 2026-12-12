@@ -41,13 +41,13 @@ public struct TermMarkdown: Sendable {
         if ticks > 0 {
             let t = String(repeating: "`", count: ticks)
             if ticks >= 3, ticksAtStart { fence.toggle(); out += gray(t) }
-            else if !fence { inline.toggle(); out += gray(t) }
+            else if !fence { inline.toggle(); if !color { out += t } }
             else { out += leaf(t) }
             ticks = 0
         }
         if stars > 0 {
             let t = String(repeating: "*", count: stars)
-            if stars >= 2, !fence, !inline { bold.toggle(); out += gray(t) } else { out += style(t) }
+            if stars >= 2, !fence, !inline { bold.toggle(); if !color { out += t } } else { out += style(t) }
             stars = 0
         }
         return out
@@ -75,7 +75,7 @@ public struct TermMarkdown: Sendable {
             }
             out += flush()
             if c == "\n" {
-                out += "\n  "
+                out += "\n   "
                 lineStart = true; heading = false; inline = false; bold = false
                 continue
             }

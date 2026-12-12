@@ -3,6 +3,9 @@ import AppKit
 import Foundation
 import ServerCore
 
+/// 1 行書く（会話の画面を出しているあいだは、入力欄の上に流す）
+func outln(_ s: String) { Terminal.out(s + "\n") }
+
 /// 言葉：/lang で選んだ言語。"auto" なら Mac の言語が日本語なら日本語
 func L(_ ja: String, _ en: String) -> String {
     switch CLILanguage.shared.code {
@@ -100,8 +103,15 @@ enum Terminal {
     static func yellow(_ s: String) -> String { paint(s, "33") }
     static func cyan(_ s: String) -> String { paint(s, "36") }
 
-    static func out(_ s: String) { FileHandle.standardOutput.write(Data(s.utf8)) }
-    static func err(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+    // 会話の画面を出しているあいだは、入力欄の上に流す
+    static func out(_ s: String) {
+        if Screen.active { Screen.print(s); return }
+        FileHandle.standardOutput.write(Data(s.utf8))
+    }
+    static func err(_ s: String) {
+        if Screen.active { Screen.print(s + "\n"); return }
+        FileHandle.standardError.write(Data((s + "\n").utf8))
+    }
     static func note(_ s: String) { err(dim(s)) }
 
     static func diff(_ d: String) -> String {
@@ -165,6 +175,14 @@ enum Terminal {
         return 80
     }
 
+    /// 端末の高さ（分からなければ 24）
+    static var height: Int {
+        var w = winsize()
+        if ioctl(2, TIOCGWINSZ, &w) == 0, w.ws_row >= 5 { return Int(w.ws_row) }
+        if let c = ProcessInfo.processInfo.environment["LINES"].flatMap(Int.init), c >= 5 { return c }
+        return 24
+    }
+
     /// 表示の幅（全角は 2）
     static func cols(_ s: String) -> Int {
         s.unicodeScalars.reduce(0) { n, c in
@@ -211,9 +229,18 @@ final class Spinner: @unchecked Sendable {
     private let lock = NSLock()
     private var stopped = false
     private let done = DispatchSemaphore(value: 0)
+    /// 会話の画面の欄に出している
+    private var onScreen = false
 
     /// 色が使えない（NO_COLOR・パイプ）ときは出さない
     static func start(_ label: String) -> Spinner? {
+        // 会話の画面では、欄の中に出す
+        if Screen.active {
+            Screen.spinner(label)
+            let s = Spinner()
+            s.onScreen = true
+            return s
+        }
         // 端末に出すときだけ回す（ファイルやパイプに書くと行が残る）
         guard Terminal.color, isatty(2) == 1 else { return nil }
         let s = Spinner()
@@ -237,6 +264,7 @@ final class Spinner: @unchecked Sendable {
 
     /// 止めて、行を消す（消し終わるまで待つ）
     func stop() {
+        if onScreen { if lock.withLock({ defer { stopped = true }; return !stopped }) { Screen.spinner(nil) }; return }
         let first = lock.withLock { defer { stopped = true }; return !stopped }
         if first { done.wait() }
     }

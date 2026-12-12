@@ -93,8 +93,8 @@ struct Options {
 
     static func run(_ o: Options) async throws {
         switch o.command {
-        case "help": print(help)
-        case "version": print("lisorizon \(version)")
+        case "help": outln(help)
+        case "version": outln("lisorizon \(version)")
         case "chat": try await chat(o, mode: o.work ? .work : .chat)
         case "agent": try await chat(o, mode: .work)
         case "exec": try await exec(o)
@@ -142,40 +142,102 @@ struct Options {
         if o.tools != nil { conv.tools = o.tools }
         if o.approval != nil { conv.approval = o.approval }
         let session = Session(config: cfg, client: client, conversation: conv, interactive: true)
+        let first = o.rest.isEmpty ? nil : o.rest.joined(separator: " ")
+        // 端末でなければ（パイプなど）、ふつうに 1 行ずつ読む
+        guard Terminal.color, Terminal.interactive else {
+            banner(session)
+            return try await plainLoop(o, session, first: first)
+        }
+        let actions = Screen.start(view(session))
+        defer { Screen.stop() }
         banner(session)
-        if !o.rest.isEmpty {
-            let text = o.rest.joined(separator: " ")
-            LineEditor.echo(text)
-            try await session.send(StoredMessage(role: "user", text: text))
-        }
-        let editor = LineEditor()
-        var carry = ""
+        try await screenLoop(o, session, actions, first: first)
+    }
+
+    static func view(_ s: Session) -> Screen.View {
+        Screen.View(work: s.conversation.mode == .work, approval: (s.conversation.approval ?? s.config.agent.approval).rawValue)
+    }
+
+    /// 入力欄をいつも下に出しておく会話
+    static func screenLoop(_ o: Options, _ s: Session, _ actions: AsyncStream<Screen.Action>, first: String?) async throws {
+        var first = first
+        var it = actions.makeAsyncIterator()
         while true {
-            let view = PromptView(work: session.conversation.mode == .work, approval: (session.conversation.approval ?? session.config.agent.approval).rawValue)
-            let start = carry
-            carry = ""
-            let text: String
-            switch editor.read(view, start: start) {
+            Screen.setView(view(s))
+            let action: Screen.Action
+            if let t = first ?? Screen.popQueued() { first = nil; action = .submit(t) }
+            else if let a = await it.next() { action = a }
+            else { return }
+            switch action {
             case .quit: return
-            case .toggle(let rest):
-                carry = rest
-                toggleMode(o, session)
-                continue
-            case .line(let l): text = l.trimmingCharacters(in: .whitespaces)
+            case .toggle:
+                toggleMode(o, s)
+                // 切り替えられなかったときも、表示を本当のモードに戻す
+                Screen.setView(view(s))
+            case .submit(let text):
+                Screen.echo(text)
+                // 「/名前」はスキル（同じ名前のコマンドより先）
+                if text.hasPrefix("/"), Skills.invoked(text, s.context.skills) == nil {
+                    do { if try await slash(text, s) { return } }
+                    catch let e as CLIError { Terminal.err(Terminal.red(L("エラー：", "error: ")) + e.description) }
+                    catch let e as APIError { Terminal.err(Terminal.red(L("エラー：", "error: ")) + e.message) }
+                    catch { Terminal.err(Terminal.red(L("エラー：", "error: ")) + error.localizedDescription) }
+                } else {
+                    let t0 = Date()
+                    if await send(s, StoredMessage(role: "user", text: text)) == false { Screen.done(since: t0) }
+                }
             }
-            if text.isEmpty { continue }
-            editor.remember(text)
-            LineEditor.echo(text)
-            // 「/名前」はスキル（同じ名前のコマンドより先）
-            if text.hasPrefix("/"), Skills.invoked(text, session.context.skills) == nil {
-                if try await slash(text, session) { return }
-            } else {
-                do { try await session.send(StoredMessage(role: "user", text: text)) }
-                catch let e as APIError { Terminal.err(Terminal.red(L("エラー：", "error: ")) + e.message) }
-            }
-            // 返事と次の入力欄のあいだを 1 行あける
-            Terminal.err("")
         }
+    }
+
+    /// 端末でないとき：「♪」を出して 1 行ずつ読む
+    static func plainLoop(_ o: Options, _ s: Session, first: String?) async throws {
+        if let first { await send(s, StoredMessage(role: "user", text: first)) }
+        while true {
+            Terminal.out(s.conversation.mode == .work ? "work ♪  " : "♪  ")
+            guard let line = readLine() else { return }
+            let text = line.trimmingCharacters(in: .whitespaces)
+            if text.isEmpty { continue }
+            if text.hasPrefix("/"), Skills.invoked(text, s.context.skills) == nil {
+                if try await slash(text, s) { return }
+            } else {
+                await send(s, StoredMessage(role: "user", text: text))
+            }
+        }
+    }
+
+    /// 送って答えを待つ。止めたら true
+    @discardableResult
+    static func send(_ s: Session, _ m: StoredMessage) async -> Bool {
+        await suggestModel(s, m)
+        do { return try await s.send(m) }
+        catch let e as APIError { Terminal.err(Terminal.red(L("エラー：", "error: ")) + e.message) }
+        catch { Terminal.err(Terminal.red(L("エラー：", "error: ")) + error.localizedDescription) }
+        return false
+    }
+
+    /// 頼みに合うモデルがほかにあれば、送る前に切り替えるか選んでもらう
+    static func suggestModel(_ s: Session, _ m: StoredMessage) async {
+        guard s.config.cli.suggestModel, !s.suggestOff, Screen.active, m.role == "user" else { return }
+        let work = s.conversation.mode == .work
+        let hasImage = m.attachments.contains { $0.kind == .image }
+        guard let need = ModelSuggest.need(m.text, work: work, hasImage: hasImage),
+              let st = try? await s.client.get("/api/v1/status"), case .array(let list)? = st["models"] else { return }
+        let models = list.compactMap(ModelSuggest.Installed.init(status:))
+        let current = s.conversation.model ?? ""
+        guard let (pick, why) = ModelSuggest.suggest(need, work: work, current: current, models: models), !s.declinedModels.contains(pick) else { return }
+        Terminal.out(Terminal.sky("◆") + "  " + Terminal.bold(Terminal.gold(L("この頼みには \(pick) のほうがよいと思います", "\(pick) would suit this request better"))) + "\n   "
+            + Terminal.gray(why) + "\n   " + Terminal.gray(L("いま：\(current) · 切り替えますか？", "now: \(current) · switch?")) + "\n")
+        switch await Screen.choose([L("はい、\(pick) に切り替えて送る", "Yes, switch to \(pick) and send"),
+                                    L("いいえ、\(current) のまま送る", "No, send with \(current)"),
+                                    L("この会話ではもう聞かない", "Don't ask again in this conversation")]) {
+        case 0?:
+            s.conversation.model = pick
+            Terminal.note(L("モデル：", "model: ") + pick)
+        case 2?: s.suggestOff = true
+        default: s.declinedModels.insert(pick)
+        }
+        Terminal.out("\n")
     }
 
     /// shift+tab：会話モードと作業モードを入れかえる
@@ -248,7 +310,7 @@ struct Options {
         let arg = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
         switch parts[0] {
         case "/quit", "/exit", "/q": return true
-        case "/help": print(slashHelp)
+        case "/help": outln(alignHelp(slashHelp))
         case "/new":
             s.conversation = Conversation(mode: s.conversation.mode, model: s.conversation.model, workspace: s.conversation.workspace)
             s.allowed = []
@@ -270,13 +332,21 @@ struct Options {
             c.cli.language = arg
             do { try ConfigFile.save(c) } catch { Terminal.err(error.localizedDescription) }
             Terminal.note(arg == "ja" ? "日本語にしました。" : arg == "en" ? "Switched to English." : L("Mac の言語に合わせます。", "Following the Mac language."))
+        case "/suggest":
+            guard ["on", "off"].contains(arg) else { Terminal.note(L("/suggest on（モデルをすすめる）・/suggest off（すすめない）", "/suggest on · /suggest off")); break }
+            s.config.cli.suggestModel = arg == "on"
+            s.suggestOff = false
+            var c = ConfigFile.load() ?? AppConfig()
+            c.cli.suggestModel = arg == "on"
+            do { try ConfigFile.save(c) } catch { Terminal.err(error.localizedDescription) }
+            Terminal.note(arg == "on" ? L("頼みに合うモデルをすすめます。", "Will suggest a better-suited model.") : L("モデルをすすめるのをやめました。", "Stopped suggesting models."))
         case "/tools":
             s.conversation.tools = arg != "off"
             Terminal.note(L("道具：", "tools: ") + (arg == "off" ? "off" : "on"))
         case "/compact": try await s.compact()
         case "/review":
             guard s.conversation.mode == .work, let w = s.conversation.workspace else { Terminal.note(L("/review は作業モード（lisorizon agent）で使えます。", "/review works in work mode (lisorizon agent).")); break }
-            try await s.send(await Review.message(workspace: URL(fileURLWithPath: w), focus: arg))
+            await send(s, await Review.message(workspace: URL(fileURLWithPath: w), focus: arg))
         case "/status": try await status(Options())
         case "/history": history(arg)
         case "/resume":
@@ -297,8 +367,10 @@ struct Options {
         case "/attach":
             let url = URL(fileURLWithPath: (arg as NSString).expandingTildeInPath)
             let a = try Attachments.load(url)
-            guard let q = Terminal.ask(L("この添付について聞くこと：", "What to ask about it:")) else { break }
-            try await s.send(StoredMessage(role: "user", text: q, attachments: [a]))
+            let q = Screen.active ? await Screen.ask(L("この添付について聞くこと（Enter で送る）", "What to ask about it (Enter to send)"))
+                : Terminal.ask(L("この添付について聞くこと：", "What to ask about it:"))
+            guard let q, !q.isEmpty else { break }
+            await send(s, StoredMessage(role: "user", text: q, attachments: [a]))
         default: Terminal.note(L("知らないコマンドです。/help を見てください。", "Unknown command. See /help."))
         }
         return false
@@ -328,7 +400,7 @@ struct Options {
             let uses: [JSON] = session.conversation.messages.compactMap { m in
                 m.toolUse.map { .object(["tool": .string(m.toolName ?? ""), "summary": .string($0.summary), "status": .string($0.status.rawValue)]) }
             }
-            print(JSON.object(["conversation": .string(session.conversation.id.uuidString), "model": .string(session.conversation.model ?? ""),
+            outln(JSON.object(["conversation": .string(session.conversation.id.uuidString), "model": .string(session.conversation.model ?? ""),
                                "text": .string(answer), "tools": .array(uses)]).text)
         } else if Terminal.color { Terminal.out("\n") }
         else if !answer.hasSuffix("\n") { Terminal.out("\n") }
@@ -349,7 +421,7 @@ struct Options {
         if list.isEmpty { Terminal.note(L("保存した会話はありません。", "No saved conversations.")); return }
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm"
         for h in list.prefix(50) {
-            print("\(h.id.uuidString.prefix(8).lowercased())  \(f.string(from: h.updated))  \(h.mode == .work ? "work" : "chat")  \(h.title)")
+            outln("\(h.id.uuidString.prefix(8).lowercased())  \(f.string(from: h.updated))  \(h.mode == .work ? "work" : "chat")  \(h.title)")
         }
     }
 
@@ -387,7 +459,7 @@ struct Options {
 
     static func listModels(_ client: APIClient, json: Bool) async throws {
         let s = try await client.get("/api/v1/status")
-        if json { print(s.text); return }
+        if json { outln(s.text); return }
         guard case .array(let models)? = s["models"], !models.isEmpty else {
             Terminal.note(L("モデルがありません。lisorizon models pull mlx-community/Qwen3-4B-4bit などで取れます。", "No models. Try lisorizon models pull mlx-community/Qwen3-4B-4bit."))
             return
@@ -404,7 +476,7 @@ struct Options {
             var ctx = ""
             if case .int(let c)? = m["context"]?["chat"], case .int(let w)? = m["context"]?["work"] { ctx = Terminal.dim("  ctx \(c / 1024)k/\(w / 1024)k") }
             let fits = m["fits"] == .bool(false) ? Terminal.yellow(L("  大きすぎ", "  too large")) : ""
-            print("\(mark)\(m["id"]?.string ?? "")  \(Terminal.dim(size))\(ctx)\(fits)")
+            outln("\(mark)\(m["id"]?.string ?? "")  \(Terminal.dim(size))\(ctx)\(fits)")
         }
     }
 
@@ -412,7 +484,7 @@ struct Options {
         let cfg = try config(o)
         let client = try await Connection.connect(cfg, launch: false)
         let s = try await client.get("/api/v1/status")
-        if o.json { print(s.text); return }
+        if o.json { outln(s.text); return }
         let p = s["protection"]
         let state = p?["state"]?.string ?? "?"
         let label = state == "paused" ? Terminal.red(L("停止中", "paused")) : state == "slowed" ? Terminal.yellow(L("速さを落としています", "slowed")) : Terminal.green(L("全速", "full speed"))
@@ -420,20 +492,20 @@ struct Options {
         if case .double(let sp)? = p?["speed"] { line += " (\(Int(sp * 100))%)" }
         if case .double(let c)? = p?["chip_c"] { line += L("  チップ ", "  chip ") + "\(Int(c))℃" }
         if case .double(let w)? = p?["swap_gb"] { line += L("  スワップ ", "  swap ") + String(format: "%.1f GB", w) }
-        print(line)
-        if case .array(let r)? = p?["reasons"], !r.isEmpty { print(Terminal.dim("  " + r.compactMap(\.string).joined(separator: ", "))) }
+        outln(line)
+        if case .array(let r)? = p?["reasons"], !r.isEmpty { outln(Terminal.dim("  " + r.compactMap(\.string).joined(separator: ", "))) }
         if case .array(let models)? = s["models"] {
             let loaded = models.filter { $0["state"]?.string != "not_loaded" }
-            print(L("読み込み済み：", "Loaded: ") + (loaded.isEmpty ? "-" : loaded.compactMap { $0["id"]?.string }.joined(separator: ", ")))
+            outln(L("読み込み済み：", "Loaded: ") + (loaded.isEmpty ? "-" : loaded.compactMap { $0["id"]?.string }.joined(separator: ", ")))
         }
-        if case .int(let w)? = s["waiting"], w > 0 { print(L("順番待ち：", "Waiting: ") + "\(w)") }
-        print("API: \(client.base)/v1  (lisorizon-MLX \(s["version"]?.string ?? "?"))")
+        if case .int(let w)? = s["waiting"], w > 0 { outln(L("順番待ち：", "Waiting: ") + "\(w)") }
+        outln("API: \(client.base)/v1  (lisorizon-MLX \(s["version"]?.string ?? "?"))")
     }
 
     static func serve() async throws {
         let cfg = ConfigFile.load() ?? AppConfig()
         let client = try await Connection.connect(cfg, launch: true)
-        print(L("API が動いています：", "API is running: ") + "\(client.base)/v1")
+        outln(L("API が動いています：", "API is running: ") + "\(client.base)/v1")
     }
 
     // MARK: 設定
@@ -441,12 +513,12 @@ struct Options {
     static func configCommand(_ o: Options) throws {
         var c = ConfigFile.load() ?? AppConfig()
         switch o.rest.first ?? "list" {
-        case "list", "show": print(try ConfigFile.get(c, "").pretty)
-        case "path": print(Paths.config.path)
+        case "list", "show": outln(try ConfigFile.get(c, "").pretty)
+        case "path": outln(Paths.config.path)
         case "get":
             guard o.rest.count == 2 else { throw CLIError("lisorizon config get <key>", code: 2) }
             let v = try ConfigFile.get(c, o.rest[1])
-            print(v.string ?? v.pretty)
+            outln(v.string ?? v.pretty)
         case "set":
             guard o.rest.count >= 3 else { throw CLIError("lisorizon config set <key> <value>", code: 2) }
             c = try ConfigFile.set(c, o.rest[1], o.rest[2...].joined(separator: " "))
@@ -477,7 +549,7 @@ struct Options {
         case "list":
             let items = m.items
             if items.isEmpty { Terminal.note(L("覚えていることはありません。", "Nothing saved.")) }
-            for i in items { print("\(i.id.uuidString.prefix(8).lowercased())  \(i.text)") }
+            for i in items { outln("\(i.id.uuidString.prefix(8).lowercased())  \(i.text)") }
         case "add":
             try m.add(o.rest.dropFirst().joined(separator: " "))
         case "forget", "rm":
@@ -548,6 +620,15 @@ struct Options {
         """)
     }
 
+    /// 「コマンド  説明」の説明の頭を、表示の幅でそろえる（全角は 2 マス）
+    static func alignHelp(_ text: String) -> String {
+        text.components(separatedBy: "\n").map { l in
+            guard let r = l.range(of: "  ") else { return l }
+            let cmd = String(l[..<r.lowerBound])
+            return cmd + String(repeating: " ", count: max(20 - Terminal.cols(cmd), 1)) + l[r.upperBound...].trimmingCharacters(in: .whitespaces)
+        }.joined(separator: "\n")
+    }
+
     static var slashHelp: String {
         L("""
         /new              新しい会話にする
@@ -556,6 +637,7 @@ struct Options {
         /approval モード   許す範囲（ask・auto-edit・full-auto）
         /tools on|off     道具を使う・使わない
         /lang ja|en|auto  日本語・英語・Mac に合わせる
+        /suggest on|off   頼みに合うモデルをすすめる・すすめない
         /attach ファイル    ファイルを添えて聞く
         /review [注目点]   変更を点検してもらう（作業モード）
         /compact          会話を要約して縮める
@@ -573,6 +655,7 @@ struct Options {
         /approval MODE    what runs without asking (ask, auto-edit, full-auto)
         /tools on|off     use tools or not
         /lang ja|en|auto  Japanese, English, or follow the Mac
+        /suggest on|off   suggest a better-suited model, or not
         /attach FILE      ask about a file
         /review [FOCUS]   review the changes (work mode)
         /compact          summarize and shorten the conversation

@@ -282,7 +282,7 @@ private func write(_ dir: URL, _ text: String) throws {
     }
     /// Windows 版と同じ：かたまりの切れ目をまたいでも箇条書きを見分ける
     @Test func bulletsSplitAcrossChunks() {
-        #expect(run(["*", "   a\n", "-", " b"]) == "•   a\n  • b")
+        #expect(run(["*", "   a\n", "-", " b"]) == "•   a\n   • b")
         #expect(run(["**bold** x"]) == "**bold** x")
         #expect(run(["-1 and *x"]) == "-1 and *x")
         #expect(run(["*"]) == "*")

@@ -145,7 +145,10 @@ lisorizon config set chat.temperature 0.5
 lisorizon help                     # すべての使い方
 ```
 
-- 会話の中では `/help`・`/model`・`/approval`・`/review`・`/compact`・`/attach`・`/skills`・`/export` などが使えます。「/名前」でスキルを使えます。Ctrl-C で返事を止めます
+- 会話の中では `/help`・`/model`・`/approval`・`/review`・`/compact`・`/attach`・`/skills`・`/export`・`/lang`・`/suggest` などが使えます。「/名前」でスキルを使えます
+- 入力欄はいつも端末のいちばん下にあります。答えている間も打てて、Enter で順番待ちに入り、答え終わったら送ります。Esc（か Ctrl-C）で返事を止め、Ctrl-C を 2 回で終わります。ホイールか PgUp・PgDn でさかのぼれます。shift+tab で会話モードと作業モードを切り替えます。許可は欄の中で ↑↓ と Enter で答えます
+- 送る前に、入っているモデルの中から頼みにもっと合うもの（作る頼みなら大きいモデルなど）をすすめることがあります。`/suggest off` で止められます
+- 作業モードでは終わるまで自分で続け、小さいモデルが文に書いてしまった道具の呼び出しも拾います。最初から入っているスキル `build` が、プログラムを最後まで作る手順を教えます
 - `--approval ask|auto-edit|full-auto` で許す範囲を、`-m` でモデルを、`-p` で設定のプロファイル（config の `profiles`）を選べます
 - 端末が無いとき（パイプなど）は、許可のいる操作を断ります
 

@@ -397,6 +397,7 @@ struct CLIPane: View {
         Section(L("CLI の設定", "CLI settings")) {
             Toggle(L("アプリが動いていなければ、窓を出さずに起こす", "Start the app without a window if it isn't running"), isOn: $state.config.cli.launchApp)
             Toggle(L("考えた過程を端末に出す", "Show thinking in the terminal"), isOn: $state.config.cli.showThinking)
+            Toggle(L("頼みに合うモデルがほかにあれば、送る前に聞く", "Suggest a better-suited model before sending"), isOn: $state.config.cli.suggestModel)
             note(L("CLI はアプリの API を通して AI を使うので、保護・メモリの上限・順番待ちがそのまま効きます。", "The CLI uses the AI through the app's API, so protection, memory limits and queueing all still apply."))
         }
     }

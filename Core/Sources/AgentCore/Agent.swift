@@ -267,6 +267,8 @@ public final class AgentRunner: @unchecked Sendable {
                         await emit(.usage(promptTokens: promptTokens, limit: limit, tokensPerSecond: speed))
                     }
                 }
+                // 止められたとき、流れはエラーを出さずに終わることがある
+                try Task.checkCancellation()
             } catch let e as APIError where e.code == APIError.contextLengthExceeded && !retried {
                 // 長すぎた：空の返事を消し、縮めてからもう一度
                 await emit(.dropLast)

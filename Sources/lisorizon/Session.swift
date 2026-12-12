@@ -14,6 +14,8 @@ final class CLIHost: AgentHost, @unchecked Sendable {
     private var toldNoTTY = false
     private var spinner: Spinner?
     private var md = TermMarkdown(color: Terminal.color)
+    /// 返事の折り返し（続きの行も「❀  」の後ろにそろえる）
+    private var wrap: Wrap?
 
     init(showThinking: Bool, interactive: Bool, quiet: Bool = false) {
         self.showThinking = showThinking; self.interactive = interactive; self.quiet = quiet
@@ -39,7 +41,7 @@ final class CLIHost: AgentHost, @unchecked Sendable {
             return .deny
         }
         endLine()
-        let head = L("🔔 許可が必要です", "🔔 Permission needed")
+        let head = L("🔔  許可が必要です", "🔔  Permission needed")
         let what = Terminal.fit(r.summary, Terminal.width - 8)
         Terminal.err(Terminal.boxed([(head, Terminal.bold(Terminal.gold(head))), (what, what)], Terminal.accent))
         if let d = r.detail, !d.isEmpty {
@@ -50,6 +52,17 @@ final class CLIHost: AgentHost, @unchecked Sendable {
             if lines.count > 60 { Terminal.err(Terminal.gray("  … (\(lines.count - 60) more lines)")) }
         }
         let memory = r.risk == .memory
+        // 会話の画面では、入力欄のところで ↑↓ か数字で選ぶ
+        if Screen.active {
+            var options = [L("はい", "Yes")]
+            if !memory { options.append(L("はい、この会話ではもう聞かない", "Yes, and don't ask again in this session")) }
+            options.append(L("いいえ", "No"))
+            switch await Screen.choose(options) {
+            case 0?: return .allow
+            case 1? where options.count == 3: return .allowForConversation
+            default: return .deny
+            }
+        }
         Terminal.err("  " + Terminal.leaf("1. " + L("はい", "Yes")))
         if !memory { Terminal.err("  " + Terminal.sky("2. " + L("はい、この会話ではもう聞かない", "Yes, and don't ask again in this session"))) }
         Terminal.err("  " + Terminal.pink((memory ? "2. " : "3. ") + L("いいえ", "No")))
@@ -75,28 +88,31 @@ final class CLIHost: AgentHost, @unchecked Sendable {
             if !th.isEmpty, showThinking {
                 stopSpinner()
                 lock.withLock {
-                    if !thinking { Terminal.out(Terminal.sky("∘") + " "); thinking = true }
-                    Terminal.out(Terminal.rgb(th.replacingOccurrences(of: "\n", with: "\n  "), 130, 145, 175))
+                    if !thinking { Terminal.out(Terminal.sky("∘") + "  "); thinking = true; wrap = Wrap(start: 3, indent: 3) }
+                    let shown = Terminal.rgb(th.replacingOccurrences(of: "\n", with: "\n   "), 130, 145, 175)
+                    Terminal.out(wrap?.feed(shown) ?? shown)
                 }
             }
             if !text.isEmpty {
                 stopSpinner()
                 lock.withLock {
-                    if thinking { Terminal.out("\n\n"); thinking = false }
+                    if thinking { Terminal.out("\n\n"); thinking = false; wrap = nil }
                     var t = Substring(text)
                     if !wroteText {
-                        Terminal.out(Terminal.pink("❀") + " ")
+                        Terminal.out(Terminal.pink("❀") + "  ")
                         wroteText = true
+                        wrap = Wrap(start: 3, indent: 3)
                         while t.first == "\n" { t = t.dropFirst() }
                     }
-                    Terminal.out(md.feed(String(t)))
+                    let shown = md.feed(String(t))
+                    Terminal.out(wrap?.feed(shown) ?? shown)
                 }
             }
         case .append(let m) where m.role == "tool":
             endLine()
             let status = m.toolUse?.status
             let dot = status == .done ? Terminal.accent("●") : status == .denied ? Terminal.yellow("●") : Terminal.red("●")
-            Terminal.err(dot + " " + Self.toolTitle(m.toolUse?.summary ?? m.toolName ?? ""))
+            Terminal.err(dot + "  " + Self.toolTitle(m.toolUse?.summary ?? m.toolName ?? ""))
             let corner = Terminal.gray("  └ "), pad = "    "
             if m.toolName == "update_plan", status == .done {
                 let rows = UpdatePlanTool.parse(m.text).map { r in
@@ -137,7 +153,8 @@ final class CLIHost: AgentHost, @unchecked Sendable {
     func endLine() {
         stopSpinner()
         lock.withLock {
-            if wroteText { Terminal.out(md.finish()) }
+            if wroteText { let tail = md.finish(); Terminal.out(wrap?.feed(tail) ?? tail) }
+            wrap = nil
             if thinking || wroteText { Terminal.out("\n"); thinking = false; wroteText = false }
         }
     }
@@ -153,6 +170,10 @@ final class Session: @unchecked Sendable {
     var conversation: Conversation
     var allowed: Set<String> = []
     let host: CLIHost
+    /// 「いいえ」と言われた、すすめたモデル（この会話ではもう聞かない）
+    var declinedModels: Set<String> = []
+    /// 「この会話ではもう聞かない」
+    var suggestOff = false
     private var current: Task<Conversation, Error>?
 
     init(config: AppConfig, client: APIClient, conversation: Conversation, interactive: Bool, quiet: Bool = false) {
@@ -167,8 +188,9 @@ final class Session: @unchecked Sendable {
                            project: conversation.project.flatMap { id in config.projects.first { $0.id == id } })
     }
 
-    /// 1 つの発言を送って、答え終わるまで待つ。Ctrl-C で止める
-    func send(_ message: StoredMessage) async throws {
+    /// 1 つの発言を送って、答え終わるまで待つ。Ctrl-C・Esc で止める（止めたら true）
+    @discardableResult
+    func send(_ message: StoredMessage) async throws -> Bool {
         var message = message
         var ctx = context
         // 「/名前」ならスキルの手順書を添える
@@ -185,12 +207,20 @@ final class Session: @unchecked Sendable {
         let task = Task { try await runner.send(message, in: start) }
         current = task
         Interrupt.onInterrupt = { task.cancel() }
-        defer { Interrupt.onInterrupt = nil; current = nil; watch.cancel(); allowed = runner.allowed; host.endLine() }
+        Screen.generating(true) { task.cancel() }
+        defer { Interrupt.onInterrupt = nil; Screen.generating(false); current = nil; watch.cancel(); allowed = runner.allowed }
         do {
             conversation = try await task.value
+            host.endLine()
             save()
+            return false
         } catch is CancellationError {
-            Terminal.note(L("（止めました）", "(stopped)"))
+            host.endLine()
+            Terminal.err("  " + Terminal.gray(L("└ 止めました · 次はどうしますか？", "└ Interrupted · What should lisorizon do instead?")))
+            return true
+        } catch {
+            host.endLine()
+            throw error
         }
     }
 

@@ -145,7 +145,10 @@ lisorizon config set chat.temperature 0.5
 lisorizon help                         # all commands
 ```
 
-- In a chat, use `/help`, `/model`, `/approval`, `/review`, `/compact`, `/attach`, `/skills`, `/export` and more. Type `/name` to use a skill. Ctrl-C stops a reply.
+- In a chat, use `/help`, `/model`, `/approval`, `/review`, `/compact`, `/attach`, `/skills`, `/export`, `/lang`, `/suggest` and more. Type `/name` to use a skill.
+- The input box stays at the bottom of the terminal. You can type while lisorizon is answering: Enter queues the message and sends it when the answer ends. Esc (or Ctrl-C) stops a reply; press Ctrl-C twice to quit. Scroll back with the mouse wheel or PgUp/PgDn. shift+tab switches between chat and work mode. Permission questions are answered in the box with ↑↓ and Enter.
+- Before sending, lisorizon may suggest one of your installed models that suits the request better (for example a bigger one for building something). Turn this off with `/suggest off`.
+- In work mode, lisorizon keeps going until the task is finished, and picks up tool calls that small models write as text. A built-in `build` skill guides it through making a program from start to finish.
 - Use `--approval ask|auto-edit|full-auto` for approval, `-m` for the model, and `-p` for a settings profile (`profiles` in the config).
 - Without a terminal (for example in a pipe), actions that need approval are denied.
 
