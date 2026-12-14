@@ -216,12 +216,20 @@ public final class APIServer: @unchecked Sendable {
         return .object(["version": .string(context.version), "protection": context.protection(), "models": .array(models),
                         "recent": (await pool.recent).map { .string($0) } ?? .null,
                         "waiting": .int(await pool.gate.waitingCount),
-                        "queue": .array(await pool.queued.map { .object(["model": .string($0.model), "reason": .string($0.reason.rawValue), "waited_s": .int(Int($0.waited))]) }), "requests": .int(admission.running), "download": context.download()])
+                        "queue": .array(await pool.queued.map { .object(["model": .string($0.model), "reason": .string($0.reason.rawValue), "waited_s": .int(Int($0.waited)),
+                                                                              "need_gb": Self.gb($0.needGB), "free_gb": Self.gb($0.freeGB)]) }),
+                        "last_unload": (await pool.lastUnload).map { u in
+                            .object(["models": .array(u.models.map { .string($0) }), "reason": .string(u.reason.rawValue), "seconds_ago": .int(Int(Date().timeIntervalSince(u.at)))])
+                        } ?? .null,
+                        "cooldown_s": .int(Int(await pool.cooldownLeft.rounded(.up))),
+                        "requests": .int(admission.running), "download": context.download()])
     }
+    private static func gb(_ v: Double?) -> JSON { v.map { .double(($0 * 10).rounded() / 10) } ?? .null }
 
     /// Mac の保護で止まっている間は、断らずに待つ（キュー）。待ちすぎたら断る
     private func waitWhilePaused() async throws {
         let started = Date()
+        if let p = context.paused() { context.pool.log("wait reason=paused why=\(p.reason)") }
         while let p = context.paused() {
             if Date().timeIntervalSince(started) > LoadQueue.maxWait { throw APIError(503, p.reason, code: APIError.protectionPaused, retryAfter: p.retryAfter) }
             try await Task.sleep(for: .seconds(2))

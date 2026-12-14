@@ -87,7 +87,7 @@ struct GeneralPane: View {
     var body: some View {
         Section(L("動かし方", "Running")) {
             Toggle(L("窓を閉じてもメニューバーで動き続ける", "Keep running in the menu bar after closing the window"), isOn: $state.config.general.keepRunning)
-            Toggle(L("ログインしたら、窓を出さずに API を始める", "At login, start the API without opening a window"), isOn: $state.openAtLogin)
+            Toggle(L("ログインしたら、窓を出さずに API を始める", "At login, start the API without opening a window"), isOn: $state.config.general.openAtLogin)
             note(L("次のログインから効きます。アプリを別の場所に動かしたら、一度このアプリを開いてください。", "Takes effect from the next login. If you move the app, open it once."))
         }
         Section(L("アップデート", "Updates")) {
@@ -377,8 +377,12 @@ struct CLIPane: View {
             HStack {
                 Button(installed == nil ? L("lisorizon コマンドを入れる", "Install the lisorizon command") : L("入れ直す", "Reinstall")) {
                     message = CLIInstaller.install(); installed = CLIInstaller.installedPath
+                    if installed != nil { state.config.cli.install = true }
                 }.disabled(CLIInstaller.bundled == nil)
-                if installed != nil { Button(L("外す", "Uninstall")) { message = CLIInstaller.uninstall(); installed = CLIInstaller.installedPath } }
+                if installed != nil { Button(L("外す", "Uninstall")) {
+                    message = CLIInstaller.uninstall(); installed = CLIInstaller.installedPath
+                    if installed == nil { state.config.cli.install = false }   // 次に開いたときに、また入れない
+                } }
             }
             if let message { note(message) }
             if CLIInstaller.bundled == nil { note(L("このアプリには CLI が入っていません（開発中のビルド）。", "This build doesn't include the CLI.")) }
@@ -412,6 +416,14 @@ enum CLIInstaller {
     static var installedPath: String? {
         guard let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: target) else { return nil }
         return dest == bundled ? target : nil
+    }
+    /// /usr/local/bin に書くのにパスワードが要るか
+    static var needsPassword: Bool { !FileManager.default.isWritableFile(atPath: "/usr/local/bin") }
+    /// 自動で入れてよいか：まだ何も無い、または lisorizon-MLX の古い場所を指すリンクだけがある（ほかのものは上書きしない）
+    static var canAutoInstall: Bool {
+        guard bundled != nil, installedPath == nil else { return false }
+        if let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: target) { return dest.hasSuffix("/Contents/MacOS/lisorizon") }
+        return !FileManager.default.fileExists(atPath: target)
     }
     static func install() -> String {
         guard let src = bundled else { return L("CLI が見つかりません。", "The CLI was not found.") }

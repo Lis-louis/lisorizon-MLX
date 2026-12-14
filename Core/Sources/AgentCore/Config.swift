@@ -50,6 +50,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
         public var keepRunning = false
         /// 新しい版が出たら知らせる（1 日に 1 回、GitHub に問い合わせる）
         public var checkUpdates = true
+        /// ログインしたら、窓を出さずに API を始める（初めからオン。2026-12-14）
+        public var openAtLogin = true
         public init() {}
     }
     public struct Protection: Codable, Sendable, Equatable {
@@ -131,6 +133,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
         public init() {}
     }
     public struct CLI: Codable, Sendable, Equatable {
+        /// 端末の lisorizon コマンドを入れておく（初めからオン。「外す」でオフになる。2026-12-14）
+        public var install = true
         /// 動いていなければ、アプリを窓なしで起こす
         public var launchApp = true
         /// 端末で考えた過程を見せる
@@ -244,6 +248,7 @@ extension AppConfig.General {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         keepRunning = try c.decodeIfPresent(Bool.self, forKey: .keepRunning) ?? false
         checkUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkUpdates) ?? true
+        openAtLogin = try c.decodeIfPresent(Bool.self, forKey: .openAtLogin) ?? true
     }
 }
 extension AppConfig.Protection {
@@ -312,6 +317,7 @@ extension AppConfig.API {
 extension AppConfig.CLI {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self), d = Self()
+        install = try c.decodeIfPresent(Bool.self, forKey: .install) ?? d.install
         launchApp = try c.decodeIfPresent(Bool.self, forKey: .launchApp) ?? d.launchApp
         showThinking = try c.decodeIfPresent(Bool.self, forKey: .showThinking) ?? d.showThinking
         language = try c.decodeIfPresent(String.self, forKey: .language) ?? d.language
@@ -344,6 +350,10 @@ public enum Paths {
     public static var cliToken: URL { home.appending(path: "cli-token") }
     public static var conversations: URL { home.appending(path: "conversations", directoryHint: .isDirectory) }
     public static var memory: URL { home.appending(path: "memory.json") }
+    /// モデルの読み込み・待ち・降ろしの記録
+    public static var modelLog: URL { home.appending(path: "logs/models.log") }
+    /// 試験など、ふだんと別の場所で動かしているか（ログイン時の起動・CLI のリンクなど、Mac 全体のものに触らない）
+    public static var isCustomHome: Bool { !(ProcessInfo.processInfo.environment["LISORIZON_HOME"] ?? "").isEmpty }
     /// 利用者のスキル（SKILL.md のフォルダ）
     public static var skills: URL { home.appending(path: "skills", directoryHint: .isDirectory) }
     /// ファイルの変更の控え（チェックポイント）

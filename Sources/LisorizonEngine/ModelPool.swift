@@ -101,8 +101,14 @@ public actor ModelPool {
     /// この時刻（起動してからの秒）までは、ほかのアプリの頼みで読み込まない
     private var cooldownUntil = 0.0
     private var now: Double { ProcessInfo.processInfo.systemUptime }
+    /// 読み込み・待ち・降ろしの記録（あとで理由をたどれるように）
+    public let log: @Sendable (String) -> Void
+    /// 最後に降ろしたときのこと（status で見せる）
+    public private(set) var lastUnload: LastUnload?
+    /// Mac を守るために降ろしたあと、ほかのアプリの頼みで読み込めるようになるまでの秒数（過ぎていれば 0）
+    public var cooldownLeft: Double { max(0, cooldownUntil - now) }
 
-    public init(policy: Policy) { self.policy = policy }
+    public init(policy: Policy, log: @escaping @Sendable (String) -> Void = { _ in }) { self.policy = policy; self.log = log }
 
     public func setCatalog(_ models: [ModelInfo]) { catalog = models }
     public func setPolicy(_ p: Policy) { policy = p }
@@ -215,12 +221,28 @@ public actor ModelPool {
     /// ほかのアプリの頼み（fromApp）はキューに並び、断らずに順番が来るまで待つ：ほかのアプリが読み込んだモデルは、
     /// 使われずに「使っていないモデルを降ろす」時間（policy.appKeepSeconds）がたつまで降ろさない。保護・空きメモリで止まっているときも待つ
     public func load(_ name: String, fromApp: Bool = false, owner: String? = nil) async throws {
+        let began = now
+        do { try await loadInTurn(name, fromApp: fromApp, owner: owner) }
+        catch {
+            let why = error is CancellationError ? "cancelled" : (error as? APIError).map { "\($0.status) \($0.message)" } ?? "\(error)"
+            log(ModelLog.failed(name, waited: now - began, why: why))
+            throw error
+        }
+    }
+
+    private func loadInTurn(_ name: String, fromApp: Bool, owner: String?) async throws {
         guard let info = catalog.first(where: { $0.name == name }) else { throw APIError(404, "model '\(name)' was not found") }
         let started = now
         let ticket = UUID()
         queue.append(QueuedLoad(id: ticket, model: name, reason: .queued, since: started))
         defer { queue.removeAll { $0.id == ticket } }
-        func note(_ r: LoadQueue.Reason) { if let i = queue.firstIndex(where: { $0.id == ticket }) { queue[i].reason = r } }
+        var noted: LoadQueue.Reason?
+        /// 待つ理由を status に出し、変わったときだけ記録する
+        func note(_ r: LoadQueue.Reason, need: Double? = nil, free: Double? = nil) {
+            if let i = queue.firstIndex(where: { $0.id == ticket }) { queue[i].reason = r; queue[i].needGB = need; queue[i].freeGB = free }
+            if r != .queued, r != noted { log(ModelLog.waiting(name, r, needGB: need, freeGB: free)) }
+            noted = r
+        }
         // 読み込みは 1 つずつ（同時に読むとメモリが一度に増える）。待つ間は順番を手放し、アプリの画面からの読み込みを止めない
         var holding = false
         func take() async throws {
@@ -231,9 +253,9 @@ public actor ModelPool {
         func drop() { if holding { holding = false; Task { await self.loads.leave() } } }
         defer { drop() }
         /// 待つ（待ちすぎなら断る）
-        func pause(_ step: LoadQueue.Step) async throws {
+        func pause(_ step: LoadQueue.Step, need: Double? = nil, free: Double? = nil) async throws {
             switch step {
-            case .wait(let r, let seconds): note(r); drop(); try await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
+            case .wait(let r, let seconds): note(r, need: need, free: free); drop(); try await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
             case .fail(let e): throw e
             default: break
             }
@@ -268,7 +290,7 @@ public actor ModelPool {
             case .load(let evict):
                 // 降ろした分は、すぐには空きの数に出ないことがあるので足しておく
                 let freed = evict.compactMap { slots[$0]?.info.gb }.reduce(0) { $0 + PoolPlanner.cost($1) }
-                for e in evict { await unload(e) }
+                for e in evict { await unload(e, reason: .replaced, detail: "for=\(name)") }
                 if let why = policy.blocker() {
                     try await pause(LoadQueue.blocked(.protection, error: APIError(503, why, code: APIError.memoryLow, retryAfter: 60), fromApp: fromApp, waited: now - started))
                     continue
@@ -283,12 +305,13 @@ public actor ModelPool {
                     }
                     if need > free + freed {
                         try await pause(LoadQueue.blocked(.memory, error: APIError(503, policy.lowMemory(need, free + freed), code: APIError.memoryLow, retryAfter: 60),
-                                                          fromApp: fromApp, waited: now - started))
+                                                          fromApp: fromApp, waited: now - started), need: need, free: free + freed)
                         continue
                     }
                 }
                 note(.queued)
                 clock += 1
+                let waited = now - started, began = now
                 slots[name] = Slot(info: info, engine: nil, lastUsed: clock, owner: owner)
                 do {
                     if info.kind == .embedding {
@@ -303,6 +326,7 @@ public actor ModelPool {
                     }
                 } catch let e as APIError { slots[name] = nil; throw e }
                 catch { slots[name] = nil; throw APIError(500, "could not load the model: \(error.localizedDescription)") }
+                log(ModelLog.loaded(name, waited: waited, took: now - began, freeGB: policy.available()))
                 return
             }
         }
@@ -314,11 +338,14 @@ public actor ModelPool {
         public let model: String
         public var reason: LoadQueue.Reason
         public let since: Double
+        /// 空きメモリを待っているときの、要る量と空いている量（GB）
+        public var needGB: Double?
+        public var freeGB: Double?
     }
     private var queue: [QueuedLoad] = []
-    /// 待っている頼み：(モデル, 理由, 待った秒数)。先に来た順
-    public var queued: [(model: String, reason: LoadQueue.Reason, waited: Double)] {
-        queue.map { ($0.model, $0.reason, now - $0.since) }
+    /// 待っている頼み：(モデル, 理由, 待った秒数, 要る GB, 空いている GB)。先に来た順
+    public var queued: [(model: String, reason: LoadQueue.Reason, waited: Double, needGB: Double?, freeGB: Double?)] {
+        queue.map { ($0.model, $0.reason, now - $0.since, $0.needGB, $0.freeGB) }
     }
     /// このモデルを待っている頼みの、列の中の位置（1 から）と理由。並んでいなければ nil
     public func queuePosition(_ model: String?) -> (position: Int, reason: LoadQueue.Reason)? {
@@ -327,21 +354,37 @@ public actor ModelPool {
     }
 
     /// 降ろす。生成中なら取り消して、終わるのを待つ
-    public func unload(_ name: String) async {
-        guard let slot = slots[name], slot.ready else { return }
+    public func unload(_ name: String, reason: UnloadReason = .requested, detail: String = "") async {
+        if await close(name) { record([name], reason, detail) }
+    }
+
+    public func unloadAll() async {
+        var done: [String] = []
+        for name in slots.keys.sorted() where await close(name) { done.append(name) }
+        if !done.isEmpty { record(done, .requested, "") }
+    }
+
+    /// Mac を守るために降ろす（nil ならすべて）。しばらくは、ほかのアプリの頼みで読み込み直さない
+    public func unloadForProtection(_ names: [String]? = nil, reason: UnloadReason = .protection, detail: String = "") async {
+        cooldownUntil = now + Self.cooldownSeconds
+        var done: [String] = []
+        for name in names ?? slots.keys.sorted() where await close(name) { done.append(name) }
+        if !done.isEmpty { record(done, reason, detail) }
+    }
+
+    /// 降ろしたら true（読み込んでいない・読み込み中なら false）
+    private func close(_ name: String) async -> Bool {
+        guard let slot = slots[name], slot.ready else { return false }
         slots[name] = nil
         await slot.engine?.close()
         await slot.embedder?.close()
         Engine.releaseMemory()
+        return true
     }
 
-    public func unloadAll() async {
-        for name in slots.keys { await unload(name) }
-    }
-
-    /// Mac を守るために降ろす（nil ならすべて）。しばらくは、ほかのアプリの頼みで読み込み直さない
-    public func unloadForProtection(_ names: [String]? = nil) async {
-        cooldownUntil = now + Self.cooldownSeconds
-        for name in names ?? Array(slots.keys) { await unload(name) }
+    private func record(_ names: [String], _ reason: UnloadReason, _ detail: String) {
+        let u = LastUnload(models: names, reason: reason, detail: detail, at: Date())
+        lastUnload = u
+        log(ModelLog.unloaded(u))
     }
 }

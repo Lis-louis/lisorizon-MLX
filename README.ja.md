@@ -129,7 +129,8 @@
 
 ## CLI
 
-設定の「CLI」で「lisorizon コマンドを入れる」を押すと、端末で `lisorizon` が使えます（`/usr/local/bin` にリンクを置きます）。
+端末の `lisorizon` コマンドは、初めから入れる設定です。アプリを「アプリケーション」に入れて開くと、`/usr/local/bin` にリンクを置きます。
+Mac のパスワードが要るときは、1 度だけたずねます。設定の「CLI」で、あとから入れることも外すこともできます（外すと、次に開いても入れ直しません）。
 AI はアプリの API を通して動くので、保護・メモリの上限・順番待ちがそのまま効きます。アプリが動いていなければ、窓を出さずに起こします。
 
 ```sh
@@ -251,7 +252,8 @@ lisorizon-MLX は、いくつものアプリから使えます。頼みはキュ
 - Mac の保護で止まっている・空いているメモリが足りない・ほかの頼みがモデルを使っているときは、落ち着くまで待ちます
 - ほかのアプリが読み込んだモデルは、「使っていないモデルを降ろす」の時間だけ使われなくなるまで降ろしません（読み込み直しが続かないように）。同じ鍵のアプリが使っていたモデルは、待たずに入れ替えます
 - `stream: true` の頼みは、待っている間 10 秒ごとに `: lisorizon queue reason=… position=… waited=…` というコメント行が届きます（OpenAI の読み手は読み飛ばします）。接続の待ち時間は長め（30 分以上）にしてください
-- `GET /api/v1/status` の `queue` で、待っている頼みのモデル・理由（`queued`・`model_in_use`・`model_recently_used`・`memory`・`protection`）・待った秒数が分かります
+- `GET /api/v1/status` の `queue` で、待っている頼みのモデル・理由（`queued`・`model_in_use`・`model_recently_used`・`memory`・`protection`）・待った秒数が分かります。`memory` のときは、要る量（`need_gb`）と空いている量（`free_gb`）も出ます
+- 同じ返事の `last_unload` に最後に降ろしたモデルと理由（`idle`・`replaced`・`requested`・`memory_pressure`・`swapping`・`swap_grew`・`protection`）、`cooldown_s` に保護で降ろしたあと読み込めるようになるまでの秒数が出ます
 
 | 状態 | `error.code` | 意味 |
 |---|---|---|
@@ -269,7 +271,8 @@ lisorizon-MLX は、いくつものアプリから使えます。頼みはキュ
 ### 動かし続ける
 
 - **窓を閉じてもメニューバーで動き続ける**：窓を閉じても API は止まりません。メニューバーから開く・終了できます
-- **ログインしたら、窓を出さずに API を始める**：`~/Library/LaunchAgents/com.lisorizon.mlx.plist` を置きます。オフにすると消します
+- **ログインしたら、窓を出さずに API を始める**：初めからオンです。アプリを「アプリケーション」に入れて開くと、`~/Library/LaunchAgents/com.lisorizon.mlx.plist` を置きます。オフにすると消します
+- **読み込みの記録**：モデルの読み込み・待ち・降ろしの理由を `~/Library/Application Support/lisorizon-MLX/logs/models.log` に残します（この Mac の中だけ。会話の中身は書きません。1 MB ごとに新しくし、1 つ前の分まで残します）
 
 ## 知っておいてほしいこと
 

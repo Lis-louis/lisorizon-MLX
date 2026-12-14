@@ -61,7 +61,6 @@ struct PendingApproval: Identifiable {
     // MARK: 設定（config.json。CLI と同じファイル）
     var config: AppConfig { didSet { if config != oldValue { configChanged(from: oldValue) } } }
     var keys: [APIKey] = [] { didSet { saveKeys(); share() } }
-    var openAtLogin: Bool { didSet { LoginItem.set(openAtLogin) } }
     /// 起動の指定（-port）で決めた口。保存はしない
     private let portOverride: Int?
     var port: Int { portOverride ?? config.api.port }
@@ -96,6 +95,7 @@ struct PendingApproval: Identifiable {
     var scheduleNote: [UUID: String] = [:]
     var lastScheduleCheck = Date.distantPast
 
+    private let modelLog: ModelLog
     let pool: ModelPool
     let store = ConversationStore()
     let memory = MemoryStore()
@@ -135,9 +135,11 @@ struct PendingApproval: Identifiable {
         // 起動の指定（-port 18081 など）。文字でも数でも受ける
         let p = (args["port"] as? String).flatMap(Int.init) ?? (args["port"] as? Int)
         portOverride = p.flatMap { (1024...65535).contains($0) ? $0 : nil }
-        openAtLogin = LoginItem.isOn
         hidden = (args["hidden"] as? String) == "YES"
-        pool = ModelPool(policy: .init(budgetGB: 1))
+        let modelLog = ModelLog(url: Paths.modelLog)
+        self.modelLog = modelLog
+        pool = ModelPool(policy: .init(budgetGB: 1), log: { modelLog.write($0) })
+        modelLog.write("start version=\(Self.version) hidden=\(hidden)")
         cliKey = CLIToken.key()
         keys = Self.loadKeys()
         chatModel = nil
@@ -151,7 +153,8 @@ struct PendingApproval: Identifiable {
         memoryItems = memory.items
         refreshSkills()
         watchConfig()
-        if openAtLogin { LoginItem.set(true) }   // アプリを動かしたときに場所を直す
+        // 初めからオン。アプリを動かしたときは場所を直す
+        if !config.general.openAtLogin { LoginItem.set(false) } else if Installed.inApplications || LoginItem.isOn { LoginItem.set(true) }
         // CLI の「lisorizon serve」：API を始める
         DistributedNotificationCenter.default().addObserver(forName: .init("com.lisorizon.mlx.serve"), object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { _ = Task { await self.toggleServer(true, remember: false) } }
@@ -189,6 +192,7 @@ struct PendingApproval: Identifiable {
         let n = config.normalized
         if n != config { config = n; return }
         try? ConfigFile.save(config)
+        if old.general.openAtLogin != config.general.openAtLogin { LoginItem.set(config.general.openAtLogin) }
         if old.protection.level != config.protection.level { governor.settings = config.protection.level.settings }
         if old.models.folder != config.models.folder { refresh() }
         memoryGuard.idleSeconds = Double(config.models.unloadAfterMinutes * 60)
@@ -269,7 +273,7 @@ struct PendingApproval: Identifiable {
             if Date().timeIntervalSince(since) > 30 {
                 swapHaltSince = nil
                 stop()
-                await pool.unloadForProtection()
+                await pool.unloadForProtection(reason: .protection, detail: Self.memoryDetail(reading))
                 loaded = await pool.loaded
                 error = L("Mac を守るため、モデルをメモリから降ろしました。ほかの重いアプリを閉じるか、Mac を再起動してください。",
                           "Models were unloaded to protect your Mac. Close other heavy apps or restart your Mac.")
@@ -331,12 +335,13 @@ struct PendingApproval: Identifiable {
         case .unload(let names, let r):
             reason = r
             let names = names.filter { !(chatModel == $0 && generating) }
-            if r == .idle { for n in names { await pool.unload(n) } } else { await pool.unloadForProtection(names) }
+            if r == .idle { for n in names { await pool.unload(n, reason: .idle) } }
+            else { await pool.unloadForProtection(names, reason: Self.unloadReason(r), detail: Self.memoryDetail(reading)) }
             loaded = await pool.loaded
         case .unloadAll(let r):
             reason = r
             stop()
-            await pool.unloadForProtection()
+            await pool.unloadForProtection(reason: Self.unloadReason(r), detail: Self.memoryDetail(reading))
             loaded = await pool.loaded
         }
         switch reason {
@@ -345,6 +350,15 @@ struct PendingApproval: Identifiable {
             error = L("Mac のメモリが足りなくなりそうだったので、スワップを防ぐためにモデルをメモリから降ろしました。ほかのアプリを閉じてから、もう一度読み込んでください。",
                       "Your Mac was running low on memory, so the model was unloaded to prevent swapping. Close other apps, then load it again.")
         }
+    }
+
+    private static func unloadReason(_ r: MemoryGuard.Reason) -> UnloadReason {
+        switch r { case .idle: .idle; case .pressure: .memoryPressure; case .swapping: .swapping; case .swapGrew: .swapGrew }
+    }
+    /// 降ろしたときの Mac の様子（記録に残す）
+    private static func memoryDetail(_ r: Reading) -> String {
+        [r.availableGB.map { String(format: "free_gb=%.1f", $0) }, r.swapGB.map { String(format: "swap_gb=%.1f", $0) },
+         "pressure=\(r.memory)"].compactMap { $0 }.joined(separator: " ")
     }
 
     // MARK: モデル
@@ -670,11 +684,32 @@ struct PendingApproval: Identifiable {
     private func applyLaunchArguments() async {
         let d = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         if (d["serve"] as? String) == "YES" || config.api.enabled { await toggleServer(true, remember: false) }
+        await installCLIIfWanted()
         if let name = d["loadModel"] as? String, let m = models.first(where: { $0.name == name }) { await load(m) }
+    }
+
+    /// 端末の lisorizon コマンドを入れておく（初めからオン）。パスワードが要らなければそのまま入れ、要るときは窓を出して始めたときに 1 度だけたずねる
+    private func installCLIIfWanted() async {
+        guard config.cli.install, Installed.inApplications, CLIInstaller.canAutoInstall else { return }
+        if CLIInstaller.needsPassword {
+            let d = UserDefaults.standard
+            guard !hidden, !d.bool(forKey: "cliAsked") else { return }
+            try? await Task.sleep(for: .seconds(4))   // 起動画面が終わってから
+            guard !closing, CLIInstaller.installedPath == nil else { return }
+            d.set(true, forKey: "cliAsked")
+            let a = NSAlert()
+            a.messageText = L("端末で lisorizon コマンドを使えるようにしますか？", "Set up the lisorizon command for Terminal?")
+            a.informativeText = L("/usr/local/bin にリンクを置きます。このあと Mac のパスワードを聞かれます。あとから設定の「CLI」でも入れられます。",
+                                  "This places a link in /usr/local/bin. Your Mac will ask for your password next. You can also do this later in Settings › CLI.")
+            a.addButton(withTitle: L("入れる", "Set Up")); a.addButton(withTitle: L("あとで", "Not Now"))
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+        }
+        _ = CLIInstaller.install()
     }
 
     /// GPU の計算が終わってから閉じる
     func shutdown() async {
+        defer { modelLog.flush() }
         closing = true
         stop()
         server?.stop(); downloadJob?.cancel()
@@ -744,6 +779,17 @@ enum CLIToken {
     }
 }
 
+/// このアプリの置き場所
+enum Installed {
+    /// 「アプリケーション」に入れてあり、ふだんの設定で動いているか（ダウンロードしたまま・試験用の写しでは、Mac 全体の設定を自動で変えない）
+    static var inApplications: Bool {
+        // ホームがリンクの Mac でも合うように、リンクをたどってから比べる
+        let p = Bundle.main.bundleURL.resolvingSymlinksInPath().path
+        let home = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications").resolvingSymlinksInPath().path
+        return !Paths.isCustomHome && (p.hasPrefix("/Applications/") || p.hasPrefix(home + "/"))
+    }
+}
+
 /// ログインしたときに、窓を出さずに API を始める（~/Library/LaunchAgents に置く）
 enum LoginItem {
     static let label = "com.lisorizon.mlx"
@@ -752,6 +798,7 @@ enum LoginItem {
 
     /// 次のログインから効く（いま動いているアプリは止めない）
     static func set(_ on: Bool) {
+        guard !Paths.isCustomHome else { return }   // 試験用に動かしているときは、Mac の設定に触らない
         guard on else { try? FileManager.default.removeItem(at: file); return }
         guard let exe = Bundle.main.executablePath else { return }
         let plist: [String: Any] = ["Label": label, "ProgramArguments": [exe, "-serve", "YES", "-hidden", "YES"],

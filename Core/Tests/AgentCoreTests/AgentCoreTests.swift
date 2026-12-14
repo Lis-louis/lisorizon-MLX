@@ -16,6 +16,15 @@ func tempDir() -> URL {
         #expect(c.api.port == 9000 && c.api.autoLoad && !c.web.enabled && c.agent.approval == .ask)
         #expect(try JSONDecoder().decode(AppConfig.self, from: Data("{}".utf8)) == AppConfig())
     }
+    /// 2026-12-14 Louis：ログイン時の起動と CLI は初めからオン。前の版の設定（項目が無い）でもオンになり、切ったら切ったまま
+    @Test func loginAndCLIAreOnByDefault() throws {
+        let old = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"general":{"keepRunning":true},"cli":{"launchApp":true}}"#.utf8))
+        #expect(old.general.openAtLogin && old.cli.install && old.general.keepRunning)
+        var c = try ConfigFile.set(old, "general.openAtLogin", "false")
+        c = try ConfigFile.set(c, "cli.install", "false")
+        let back = try JSONDecoder().decode(AppConfig.self, from: JSONEncoder().encode(c))
+        #expect(!back.general.openAtLogin && !back.cli.install)
+    }
     @Test func badValuesAreClamped() throws {
         var c = AppConfig()
         c.models.memoryPercent = 99; c.chat.contextTokens = 10; c.chat.temperature = .nan; c.api.port = 80

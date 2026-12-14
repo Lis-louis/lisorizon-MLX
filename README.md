@@ -129,7 +129,8 @@ Settings are saved in `~/Library/Application Support/lisorizon-MLX/config.json` 
 
 ## CLI
 
-In **Settings → CLI**, click **Install the lisorizon command** to use `lisorizon` in Terminal (a link is placed in `/usr/local/bin`).
+The `lisorizon` command for Terminal is set up by default: open the app from your Applications folder and it places a link in `/usr/local/bin`.
+If your Mac's password is needed, the app asks once. You can install or remove the command later in **Settings → CLI** (once removed, it is not installed again).
 The AI runs through the app's API, so protection, memory limits and queueing all apply. If the app isn't running, it starts without a window.
 
 ```sh
@@ -251,7 +252,8 @@ Several apps can share lisorizon-MLX. Requests wait in a queue and are answered 
 - While the AI is paused to protect the Mac, free memory is short, or another request is using the model, the request waits until things settle.
 - A model another app loaded is not unloaded until it has gone unused for the “Unload unused models after” time, so models don't keep reloading. A model last used by the same API key is swapped right away.
 - For `stream: true` requests, a comment line `: lisorizon queue reason=… position=… waited=…` arrives every 10 seconds while waiting (OpenAI clients skip it). Use a long client timeout (30 minutes or more).
-- `queue` in `GET /api/v1/status` lists waiting requests: model, reason (`queued`, `model_in_use`, `model_recently_used`, `memory`, `protection`) and seconds waited.
+- `queue` in `GET /api/v1/status` lists waiting requests: model, reason (`queued`, `model_in_use`, `model_recently_used`, `memory`, `protection`) and seconds waited. For `memory` it also shows how much is needed (`need_gb`) and free (`free_gb`).
+- In the same reply, `last_unload` shows the last unloaded models and why (`idle`, `replaced`, `requested`, `memory_pressure`, `swapping`, `swap_grew`, `protection`), and `cooldown_s` shows the seconds until models can load again after a protective unload.
 
 | Status | `error.code` | Meaning |
 |---|---|---|
@@ -269,7 +271,8 @@ Several apps can share lisorizon-MLX. Requests wait in a queue and are answered 
 ### Keep it running
 
 - **Keep running in the menu bar after closing the window**: closing the window doesn't stop the API. Open or quit from the menu bar.
-- **At login, start the API without opening a window**: adds `~/Library/LaunchAgents/com.lisorizon.mlx.plist`. Turning it off removes the file.
+- **At login, start the API without opening a window**: on by default. Opening the app from your Applications folder adds `~/Library/LaunchAgents/com.lisorizon.mlx.plist`. Turning it off removes the file.
+- **Model log**: why models were loaded, kept waiting or unloaded is written to `~/Library/Application Support/lisorizon-MLX/logs/models.log` (on this Mac only, never chat content; a new file starts at 1 MB and one older file is kept).
 
 ## Good to know
 
