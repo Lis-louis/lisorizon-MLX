@@ -90,6 +90,28 @@ public enum PoolPlan: Sendable, Equatable {
     case tooSoon(Double)
 }
 
+/// メモリが足りなくて降ろした直後は、同じ大きさ以上のモデルを読み込むのに、いつもより広い空きを求める。
+/// 空きぎりぎりで載せると、ほかのアプリが押されて警告が出て、また降ろす。これをくり返すと SSD と時間のむだになる（2026-12-14）
+public struct PressureMargin: Sendable, Equatable {
+    /// 足す空き（GB）
+    public static let gb = 2.0
+    /// 足しておく時間（秒）
+    public static let seconds = 1800.0
+    /// 降ろした中でいちばん大きいモデル（GB）。これより小さいモデルには足さない
+    private var fromGB = Double.infinity
+    private var until = 0.0
+
+    public init() {}
+
+    /// メモリのために降ろした（sizes：降ろしたモデルの大きさ GB）
+    public mutating func unloaded(_ sizes: [Double], now: Double) {
+        guard let largest = sizes.max() else { return }
+        fromGB = now < until ? min(fromGB, largest) : largest
+        until = now + Self.seconds
+    }
+    public func extraGB(for gb: Double, now: Double) -> Double { now < until && gb >= fromGB ? Self.gb : 0 }
+}
+
 /// メモリの上限の中で、どのモデルを降ろして読み込むかを決める
 public enum PoolPlanner {
     /// モデルの重みに加えて、計算の作業に要るメモリの見込み

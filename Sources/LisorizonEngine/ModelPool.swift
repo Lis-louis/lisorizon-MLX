@@ -100,6 +100,8 @@ public actor ModelPool {
     public static let cooldownSeconds: Double = 300
     /// この時刻（起動してからの秒）までは、ほかのアプリの頼みで読み込まない
     private var cooldownUntil = 0.0
+    /// メモリのために降ろした直後の、空きの上乗せ
+    private var margin = PressureMargin()
     private var now: Double { ProcessInfo.processInfo.systemUptime }
     /// 読み込み・待ち・降ろしの記録（あとで理由をたどれるように）
     public let log: @Sendable (String) -> Void
@@ -296,7 +298,8 @@ public actor ModelPool {
                     continue
                 }
                 // 割合の上限に収まっても、ほかのアプリが使っていて本当の空きが足りなければ読み込まない（スワップを防ぐ）
-                let need = PoolPlanner.cost(info.gb) + PoolPlanner.reserveGB
+                // ほかのアプリの頼みでは、メモリのために降ろした直後は、いつもより広い空きを待つ（載せてはすぐ降ろすのをくり返さない）
+                let need = PoolPlanner.cost(info.gb) + PoolPlanner.reserveGB + (fromApp ? margin.extraGB(for: info.gb, now: now) : 0)
                 if var free = policy.available(), need > free + freed {
                     // 使っていないプログラムを閉じて空けられれば、空いた分で読み込む（1 つの頼みにつき 1 回だけ）
                     if !reclaimed {
@@ -367,6 +370,7 @@ public actor ModelPool {
     /// Mac を守るために降ろす（nil ならすべて）。しばらくは、ほかのアプリの頼みで読み込み直さない
     public func unloadForProtection(_ names: [String]? = nil, reason: UnloadReason = .protection, detail: String = "") async {
         cooldownUntil = now + Self.cooldownSeconds
+        margin.unloaded((names ?? Array(slots.keys)).compactMap { slots[$0] }.filter(\.ready).map(\.info.gb), now: now)
         var done: [String] = []
         for name in names ?? slots.keys.sorted() where await close(name) { done.append(name) }
         if !done.isEmpty { record(done, reason, detail) }

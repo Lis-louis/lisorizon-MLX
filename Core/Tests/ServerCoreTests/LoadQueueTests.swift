@@ -38,6 +38,20 @@ import Testing
         // アプリの画面の頼みは、今までどおりすぐ知らせる
         #expect(LoadQueue.blocked(.memory, error: low, fromApp: false, waited: 0) == .fail(low))
     }
+    /// 2026-12-13：gpt-oss を空きぎりぎりで載せ、約 100 秒後に macOS の警告で降ろし、5 分後にまた載せることを 42 回くり返した
+    @Test func needsMoreRoomAfterAPressureUnload() {
+        var m = PressureMargin()
+        #expect(m.extraGB(for: 11.2, now: 0) == 0)
+        m.unloaded([11.2, 0.4], now: 100)
+        #expect(m.extraGB(for: 11.2, now: 401) == 2 && m.extraGB(for: 15, now: 401) == 2)
+        #expect(m.extraGB(for: 4.8, now: 401) == 0, "小さいモデルは今までどおり")
+        #expect(m.extraGB(for: 11.2, now: 100 + PressureMargin.seconds) == 0, "30 分たてば戻る")
+        // 続けて小さいものを降ろしても、大きいほうの決まりは変わらず、時間だけ延びる
+        m.unloaded([4.8], now: 1000)
+        #expect(m.extraGB(for: 4.8, now: 1001) == 2 && m.extraGB(for: 0.4, now: 1001) == 0)
+        m.unloaded([], now: 2700)
+        #expect(m.extraGB(for: 11.2, now: 2801) == 0, "何も降ろしていなければ延びない")
+    }
     @Test func keepAliveIsAnSSEComment() {
         let line = String(decoding: LoadQueue.keepAlive(.modelRecentlyUsed, position: 2, waited: 42.7), as: UTF8.self)
         #expect(line == ": lisorizon queue reason=model_recently_used position=2 waited=42\n\n")
