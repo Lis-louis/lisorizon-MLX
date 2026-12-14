@@ -210,7 +210,7 @@ struct MainView: View {
                             HStack(spacing: 5) {
                                 Image(systemName: a.kind == .image ? "photo" : "doc.text").foregroundStyle(.secondary)
                                 Text(a.name).lineLimit(1)
-                                Button { state.attachments.removeAll { $0.id == a.id } } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
+                                Button { state.attachments.removeAll { $0.id == a.id } } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                                     .buttonStyle(.plain).accessibilityLabel(L("外す", "Remove"))
                             }
                             .font(.callout).padding(.horizontal, 10).padding(.vertical, 5)
@@ -316,7 +316,7 @@ private struct Sidebar: View {
         .overlay {
             if state.conversations.isEmpty {
                 Text(state.query.isEmpty ? L("会話はまだありません", "No Chats Yet") : L("見つかりませんでした", "No Results"))
-                    .font(.callout).foregroundStyle(.tertiary)
+                    .font(.callout).foregroundStyle(.secondary)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
@@ -389,7 +389,7 @@ private struct Sidebar: View {
                         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Look.accent.opacity(0.12)))
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).foregroundStyle(Look.accent)
+                .buttonStyle(.plain).foregroundStyle(Look.accentText)
                 .padding(.horizontal, 10).padding(.bottom, 8)
                 .help(L("ダウンロードのページを開きます", "Opens the download page"))
             }
@@ -535,7 +535,7 @@ struct MessageView: View {
         VStack(alignment: .trailing, spacing: 6) {
             if !message.attachments.isEmpty { attachments }
             if let k = message.skill {
-                Label("/" + k.name, systemImage: "book.pages").font(.caption.monospaced()).foregroundStyle(Look.accent)
+                Label("/" + k.name, systemImage: "book.pages").font(.caption.monospaced()).foregroundStyle(Look.accentText)
                     .padding(.horizontal, 8).padding(.vertical, 3).background(Capsule().fill(Look.accent.opacity(0.1)))
                     .help(L("スキル", "Skill"))
             }

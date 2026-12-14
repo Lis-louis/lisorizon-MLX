@@ -85,7 +85,7 @@ import ProtectionCore
         Settings { SettingsView(state: state) }
         MenuBarExtra(isInserted: Binding(get: { state.config.general.keepRunning || state.hidden }, set: { _ in })) {
             MenuContent(state: state).onAppear { delegate.state = state }
-        } label: { Image(systemName: state.decision.isHalted ? "pause.circle" : "sparkles") }
+        } label: { Image(systemName: state.decision.isHalted ? "pause.circle" : "sparkles").accessibilityLabel(state.decision.isHalted ? L("lisorizon（保護のため停止中）", "lisorizon (paused)") : "lisorizon") }
     }
 }
 

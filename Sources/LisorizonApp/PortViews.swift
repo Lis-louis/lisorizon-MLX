@@ -106,7 +106,7 @@ struct PlanList: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, r in
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Image(systemName: r.mark == "x" ? "checkmark.square.fill" : r.mark == ">" ? "arrow.right.square" : "square")
-                        .foregroundStyle(r.mark == "x" ? Color.secondary : r.mark == ">" ? Look.accent : Color.secondary)
+                        .foregroundStyle(r.mark == "x" ? Color.secondary : r.mark == ">" ? Look.accentText : Color.secondary)
                     Text(r.step).font(r.mark == ">" ? .callout.weight(.semibold) : .callout)
                         .foregroundStyle(r.mark == "x" ? Color.secondary : Color.primary)
                         .strikethrough(r.mark == "x", color: .secondary)
