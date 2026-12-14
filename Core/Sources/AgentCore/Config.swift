@@ -352,6 +352,8 @@ public enum Paths {
     public static var memory: URL { home.appending(path: "memory.json") }
     /// モデルの読み込み・待ち・降ろしの記録
     public static var modelLog: URL { home.appending(path: "logs/models.log") }
+    /// 閉じたブラウザのタブ（開き直すため。この Mac の利用者だけが読める）
+    public static var closedTabs: URL { home.appending(path: "closed-tabs.json") }
     /// 試験など、ふだんと別の場所で動かしているか（ログイン時の起動・CLI のリンクなど、Mac 全体のものに触らない）
     public static var isCustomHome: Bool { !(ProcessInfo.processInfo.environment["LISORIZON_HOME"] ?? "").isEmpty }
     /// 利用者のスキル（SKILL.md のフォルダ）

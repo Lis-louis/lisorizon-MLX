@@ -119,9 +119,18 @@ struct PendingApproval: Identifiable {
     var reclaimLog: [String] = []
     /// 画面に出す、いま閉じられるもの
     var reclaimCandidates: [MemoryReclaim.Candidate] = []
+    /// ブラウザのタブを最後に見た時刻・いま開いているタブ・閉じたタブ（BrowserTabsState.swift）
+    @ObservationIgnored var tabTracker = BrowserTabs.Tracker()
+    var openTabs: [BrowserTabs.Tab] = []
+    var closedTabs: [BrowserTabs.Closed] = AppState.loadClosedTabs()
+    /// 閉じようとしたが残ったタブ（ページが引き止めたもの）。もう閉じようとしない
+    @ObservationIgnored var refusedTabs: Set<String> = []
+    @ObservationIgnored var tabsCheckedAt = 0.0
+    @ObservationIgnored var closingTabs = false
+    var tabPermission: [String: BrowserControl.Permission] = [:]
     /// 使っていないモデルや、スワップしそうなときにモデルを降ろす
     private var memoryGuard = MemoryGuard(idleSeconds: 600)
-    private var closing = false
+    var closing = false
     private var switching = false
     private var watcher: DispatchSourceFileSystemObject?
     private let cliKey: APIKey
@@ -193,6 +202,7 @@ struct PendingApproval: Identifiable {
         if n != config { config = n; return }
         try? ConfigFile.save(config)
         if old.general.openAtLogin != config.general.openAtLogin { LoginItem.set(config.general.openAtLogin) }
+        if !old.memory.closeOldTabs, config.memory.closeOldTabs { askTabPermission() }
         if old.protection.level != config.protection.level { governor.settings = config.protection.level.settings }
         if old.models.folder != config.models.folder { refresh() }
         memoryGuard.idleSeconds = Double(config.models.unloadAfterMinutes * 60)
@@ -263,6 +273,7 @@ struct PendingApproval: Identifiable {
         if chatModel == nil { chatModel = ready.contains(config.chat.model ?? "") ? config.chat.model : ready.first }
         if let m = chatModel { limits = (await pool.contextLimit(m, task: .chat), await pool.contextLimit(m, task: .work)) } else { limits = nil }
         await guardMemory()
+        watchTabs()
         if config.general.checkUpdates, !checkingUpdate, ProcessInfo.processInfo.systemUptime - launchedAt > 20,
            Date().timeIntervalSince(UserDefaults.standard.object(forKey: "lastUpdateCheck") as? Date ?? .distantPast) > Updates.interval {
             Task { await checkForUpdates() }

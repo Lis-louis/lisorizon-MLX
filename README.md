@@ -185,7 +185,11 @@ Averages of three 180-second runs on one Mac, with one model (gpt-oss 20B, 11 GB
 When a model needs more memory than is free, lisorizon closes unused programs first and then loads it (Settings › Memory).
 
 - **Allowed to close**: items on this list are closed automatically and on API requests (a quit signal, then a force quit if they do not stop)
-- **Unused apps**: only if you turn it on, apps you have not used for a while are asked to quit normally (they ask about unsaved documents)
+- **Old browser tabs**: only if you turn it on, tabs not viewed for the longest are closed first, and only as many as needed (Google Chrome, Microsoft Edge and Brave; off by default, and macOS asks for permission when you turn it on)
+  - The selected tab in each window, Incognito windows and sites to keep (calls, music, video and so on) are never closed. If closing tabs frees no memory, it stops there
+  - Reopen closed tabs in Settings › Memory. The list stays on this Mac (up to 500)
+  - Pinned tabs and half-filled forms cannot be detected. Add sites you want to protect to Sites to keep
+- **Unused apps**: only if you turn it on, apps are asked to quit normally, longest unused first (they ask about unsaved documents). Apps working in the background, such as playing audio or exporting, are left alone
 - **Other apps**: only when you press Close in the list in Settings
 - **Never closed**: system items, the app in front, other users' or administrator items, lisorizon itself, and the never-close list (terminal and editor apps are on it from the start)
 

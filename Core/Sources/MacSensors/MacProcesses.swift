@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import IOKit.pwr_mgt
 import ProtectionCore
 
 /// この Mac で動いているプログラムの一覧と、それぞれが使っているメモリ（アクティビティモニタの「メモリ」と同じ数え方）。
@@ -36,6 +37,45 @@ public enum MacProcesses {
             $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
         }
         return r == 0 ? Double(info.ri_phys_footprint) / 1_073_741_824 : 0
+    }
+
+    /// 使った CPU の時間（秒。同じ利用者のものだけ読める）
+    static func cpuSeconds(_ pid: Int32) -> Double? {
+        var info = rusage_info_v4()
+        let r = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+        }
+        var base = mach_timebase_info_data_t()
+        guard r == 0, mach_timebase_info(&base) == KERN_SUCCESS, base.denom > 0 else { return nil }
+        return Double(info.ri_user_time + info.ri_system_time) * Double(base.numer) / Double(base.denom) / 1e9
+    }
+
+    /// Mac や画面を眠らせないようにしているもの（音楽・動画の再生、通話、書き出し、録画など）
+    public static func awakePIDs() -> Set<Int32> {
+        var ref: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsByProcess(&ref) == kIOReturnSuccess, let all = ref?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else { return [] }
+        var found: Set<Int32> = []
+        for (pid, list) in all {
+            for a in list where (a[kIOPMAssertionLevelKey as String] as? Int ?? 0) != 0 {
+                // 音は coreaudiod が代わりに出しているので、頼んだほうを数える
+                found.insert((a["AssertionOnBehalfOfPID"] as? NSNumber)?.int32Value ?? pid.int32Value)
+            }
+        }
+        return found
+    }
+
+    /// 裏で働いているもの：眠らせないようにしているもの ＋ 1 秒のあいだに CPU を 1 つの 20% 以上使ったもの
+    public static func workingPIDs() async -> Set<Int32> {
+        func times() -> [Int32: Double] {
+            var t: [Int32: Double] = [:]
+            for p in list() where p.ownedByUser { t[p.pid] = cpuSeconds(p.pid) }
+            return t
+        }
+        let before = times(), start = ProcessInfo.processInfo.systemUptime
+        try? await Task.sleep(for: .seconds(1))
+        let after = times(), took = max(0.5, ProcessInfo.processInfo.systemUptime - start)
+        let busy = after.filter { pid, t in before[pid].map { (t - $0) / took >= 0.2 } ?? false }
+        return awakePIDs().union(busy.keys)
     }
 
     /// 起動のときの引数（同じ利用者のものだけ読める）

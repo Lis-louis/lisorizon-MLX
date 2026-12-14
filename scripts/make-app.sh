@@ -36,7 +36,7 @@ cat > "$A/Contents/Info.plist" <<X
 <key>NSHighResolutionCapable</key><true/>
 <key>NSCalendarsFullAccessUsageDescription</key><string>AI がカレンダーの予定を見たり足したりするときに使います。The AI uses this to read and add calendar events when you ask.</string>
 <key>NSRemindersFullAccessUsageDescription</key><string>AI がリマインダーを見たり足したりするときに使います。The AI uses this to read and add reminders when you ask.</string>
-<key>NSAppleEventsUsageDescription</key><string>lisorizon コマンドを入れるときに、管理者のパスワードをたずねるために使います。Used to ask for an administrator password when installing the lisorizon command.</string>
+<key>NSAppleEventsUsageDescription</key><string>設定で選んだとき、ブラウザの長く見ていないタブを閉じてメモリを空けるために使います。lisorizon コマンドを入れるときのパスワードの確認にも使います。Used to close browser tabs you have not viewed for a while, if you turn that on, and to ask for a password when installing the lisorizon command.</string>
 </dict></plist>
 X
 codesign --force --sign - "$A/Contents/MacOS/lisorizon"

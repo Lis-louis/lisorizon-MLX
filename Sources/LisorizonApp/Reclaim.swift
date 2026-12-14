@@ -9,7 +9,8 @@ import UserNotifications
 /// メモリを空ける：使っていないプログラムを閉じる（何を閉じてよいかの決まりは ProtectionCore の MemoryReclaim）
 extension AppState {
     /// いま動いているものの様子（アプリの名前・前に出ているか・使っていない時間を足す）
-    func reclaimSnapshot() -> (processes: [MemoryReclaim.Process], pidFiles: [String: Int32]) {
+    /// working：裏で働いているもの（調べるのに 1 秒かかるので、自動で閉じるときだけ渡す）
+    func reclaimSnapshot(working: Set<Int32> = []) -> (processes: [MemoryReclaim.Process], pidFiles: [String: Int32]) {
         let s = config.memory.normalized
         var list = MacProcesses.list()
         let now = ProcessInfo.processInfo.systemUptime
@@ -18,6 +19,7 @@ extension AppState {
         let needArguments = s.registered.contains { !($0.arguments ?? "").isEmpty }
         for i in list.indices {
             let pid = list[i].pid
+            list[i].isWorking = working.contains(pid)
             if let a = apps[pid] {
                 list[i].appID = a.bundleIdentifier
                 list[i].displayName = a.localizedName
@@ -35,7 +37,7 @@ extension AppState {
     }
 
     func refreshReclaim() {
-        let snap = reclaimSnapshot()
+        let snap = reclaimSnapshot(working: MacProcesses.awakePIDs())
         reclaimCandidates = MemoryReclaim.candidates(snap.processes, settings: config.memory, selfPID: getpid(), pidFiles: snap.pidFiles)
     }
 
@@ -44,7 +46,7 @@ extension AppState {
     func reclaimMemory(needGB: Double?, onlyRegistered: Bool, why: String) async -> (closed: [MemoryReclaim.Candidate], freedGB: Double) {
         let now = ProcessInfo.processInfo.systemUptime
         reclaimAsked = reclaimAsked.filter { now - $0.value < 600 }
-        let snap = reclaimSnapshot()
+        let snap = reclaimSnapshot(working: onlyRegistered ? [] : await MacProcesses.workingPIDs())
         let candidates = MemoryReclaim.candidates(snap.processes, settings: config.memory, selfPID: getpid(), pidFiles: snap.pidFiles)
         reclaimCandidates = candidates
         let plan = MemoryReclaim.plan(candidates, needGB: needGB, settings: config.memory, onlyRegistered: onlyRegistered, skip: Set(reclaimAsked.keys))
@@ -118,8 +120,22 @@ extension AppState {
     /// モデルの読み込みで足りないとき（足りない GB → 空いた GB。閉じなければ 0）
     func autoReclaim(_ shortGB: Double) async -> Double {
         guard config.memory.autoReclaim else { return 0 }
-        let r = await reclaimMemory(needGB: shortGB, onlyRegistered: false, why: L("モデルを読み込むため", "to load a model"))
-        return r.closed.isEmpty ? 0 : max(r.freedGB, 0.01)
+        let why = L("モデルを読み込むため", "to load a model")
+        var freed = 0.0, any = false
+        // 先に、登録したものとブラウザの古いタブで空ける。足りなければ、使っていないアプリに終了を頼む（ブラウザを丸ごと閉じずに済むように）
+        if config.memory.closeOldTabs {
+            let r = await reclaimMemory(needGB: shortGB, onlyRegistered: true, why: why)
+            freed += r.freedGB; any = !r.closed.isEmpty
+            if freed < shortGB {
+                let t = await closeOldTabs(needGB: shortGB - freed, why: why)
+                freed += t.freedGB; any = any || t.closed > 0
+            }
+        }
+        if freed < shortGB {
+            let r = await reclaimMemory(needGB: shortGB - freed, onlyRegistered: false, why: why)
+            freed += r.freedGB; any = any || !r.closed.isEmpty
+        }
+        return any ? max(freed, 0.01) : 0
     }
 
     func memoryJSON() -> JSON {
@@ -142,13 +158,13 @@ extension AppState {
         .object(["name": .string(c.name), "pid": .int(Int(c.pid)), "gb": .double((c.gb * 10).rounded() / 10)])
     }
 
-    private func record(_ line: String) {
+    func record(_ line: String) {
         let f = DateFormatter(); f.dateFormat = "M/d HH:mm"
         reclaimLog.insert("\(f.string(from: Date())) \(line)", at: 0)
         if reclaimLog.count > 50 { reclaimLog.removeLast(reclaimLog.count - 50) }
     }
 
-    private func notifyReclaim(_ names: [String], why: String) {
+    func notifyReclaim(_ names: [String], why: String) {
         let title = L("メモリを空けました", "Freed memory")
         let body = L("\(names.joined(separator: "、")) を閉じました（\(why)）。", "Closed \(names.joined(separator: ", ")) (\(why)).")
         Task {

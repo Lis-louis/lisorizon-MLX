@@ -35,9 +35,12 @@ public enum MemoryReclaim {
         public var isFrontmost: Bool
         /// 最後に前に出てからの秒数（アプリだけ。分からなければ nil）
         public var idleSeconds: Double?
+        /// 裏で働いている（音を出している・画面を眠らせないようにしている・計算している）。置きっぱなしとはみなさない
+        public var isWorking = false
 
         public init(pid: Int32, parent: Int32 = 1, name: String, path: String = "", arguments: [String]? = nil, appID: String? = nil, displayName: String? = nil,
-                    ownedByUser: Bool = true, footprintGB: Double, isApp: Bool = false, isFrontmost: Bool = false, idleSeconds: Double? = nil) {
+                    ownedByUser: Bool = true, footprintGB: Double, isApp: Bool = false, isFrontmost: Bool = false, idleSeconds: Double? = nil, isWorking: Bool = false) {
+            self.isWorking = isWorking
             self.pid = pid; self.parent = parent; self.name = name; self.path = path; self.arguments = arguments; self.appID = appID
             self.displayName = displayName; self.ownedByUser = ownedByUser; self.footprintGB = footprintGB; self.isApp = isApp
             self.isFrontmost = isFrontmost; self.idleSeconds = idleSeconds
@@ -139,7 +142,22 @@ public enum MemoryReclaim {
         return total
     }
 
-    /// 閉じてよいものの一覧（登録したもの → 使っていないアプリ → ほかのアプリ。それぞれメモリの多い順）
+    /// そのプログラムか、子・孫のどれかが裏で働いているか
+    static func groupWorks(_ pid: Int32, in processes: [Process]) -> Bool {
+        let parents = Dictionary(processes.map { ($0.pid, $0.parent) }, uniquingKeysWith: { a, _ in a })
+        return processes.contains { p in
+            guard p.isWorking else { return false }
+            var id = p.pid, steps = 0
+            while id != pid, let up = parents[id], up != id, steps < 32 { id = up; steps += 1 }
+            return id == pid
+        }
+    }
+
+    /// これより小さいアプリは、置きっぱなしでも先には閉じない（閉じてもほとんど空かない）
+    public static let smallGB = 0.2
+
+    /// 閉じてよいものの一覧。登録したもの（メモリの多い順）→ 使っていないアプリ（置きっぱなしの可能性が高い＝長く使っていない順。
+    /// 小さいものは最後）→ ほかのアプリ（メモリの多い順）
     public static func candidates(_ processes: [Process], settings: Settings, selfPID: Int32, pidFiles: [String: Int32] = [:]) -> [Candidate] {
         let s = settings.normalized
         var registered: [Candidate] = [], idle: [Candidate] = [], apps: [Candidate] = []
@@ -148,12 +166,16 @@ public enum MemoryReclaim {
             if let rule = s.registered.first(where: { $0.matches(p, pidFiles: pidFiles) }) {
                 registered.append(Candidate(pid: p.pid, name: rule.name, gb: gb, kind: .registered(rule.name), idleSeconds: p.idleSeconds))
             } else if p.isApp {
-                let isIdle = (p.idleSeconds ?? 0) >= Double(s.idleMinutes * 60)
+                let isIdle = (p.idleSeconds ?? 0) >= Double(s.idleMinutes * 60) && !groupWorks(p.pid, in: processes)
                 apps.append(Candidate(pid: p.pid, name: p.title, gb: gb, kind: isIdle ? .idleApp : .app, idleSeconds: p.idleSeconds))
             }
         }
         let order: (Candidate, Candidate) -> Bool = { $0.gb > $1.gb }
-        idle = apps.filter { $0.kind == .idleApp }.sorted(by: order)
+        idle = apps.filter { $0.kind == .idleApp }.sorted { a, b in
+            if (a.gb >= smallGB) != (b.gb >= smallGB) { return a.gb >= smallGB }
+            let x = a.idleSeconds ?? 0, y = b.idleSeconds ?? 0
+            return x == y ? a.gb > b.gb : x > y
+        }
         return registered.sorted(by: order) + idle + apps.filter { $0.kind == .app }.sorted(by: order)
     }
 
@@ -185,6 +207,12 @@ public enum MemoryReclaim {
         public var quitIdleApps = false
         /// この分数、前に出ていないアプリを「使っていない」とみなす
         public var idleMinutes = 30
+        /// ブラウザの、長く見ていないタブも閉じる（Google Chrome など。初めは切ってある）
+        public var closeOldTabs = false
+        /// この分数、見ていないタブを「置きっぱなし」とみなす
+        public var tabIdleMinutes = 120
+        /// 閉じないサイト（裏で音を流す・通話する・手元で作っているもの）
+        public var keepSites = Settings.defaultKeepSites
         /// 閉じてよい一覧
         public var registered: [Rule] = []
         /// 閉じない一覧（アプリの ID・名前）。端末や編集のアプリは、中で作業が動いていることが多いので初めから入れておく
@@ -192,6 +220,9 @@ public enum MemoryReclaim {
         public init() {}
 
         public static let idleRange = 5...1440
+        public static let tabIdleRange = 30...10_080
+        public static let defaultKeepSites = ["meet.google.com", "zoom.us", "teams.microsoft.com", "teams.live.com", "discord.com", "slack.com",
+                                              "youtube.com", "spotify.com", "music.apple.com", "soundcloud.com", "twitch.tv", "localhost", "127.0.0.1"]
         public static let defaultProtected = ["com.googlecode.iterm2", "com.mitchellh.ghostty", "dev.warp.Warp-Stable", "net.kovidgoyal.kitty",
                                               "com.github.wez.wezterm", "org.alacritty", "com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92",
                                               "dev.zed.Zed", "com.anthropic.claudefordesktop", "com.jetbrains.intellij", "com.google.android.studio"]
@@ -199,6 +230,7 @@ public enum MemoryReclaim {
         public var normalized: Settings {
             var s = self
             s.idleMinutes = min(max(idleMinutes, Self.idleRange.lowerBound), Self.idleRange.upperBound)
+            s.tabIdleMinutes = min(max(tabIdleMinutes, Self.tabIdleRange.lowerBound), Self.tabIdleRange.upperBound)
             s.registered = registered.filter { !$0.isEmpty }
             return s
         }
@@ -208,6 +240,9 @@ public enum MemoryReclaim {
             autoReclaim = try c.decodeIfPresent(Bool.self, forKey: .autoReclaim) ?? d.autoReclaim
             quitIdleApps = try c.decodeIfPresent(Bool.self, forKey: .quitIdleApps) ?? d.quitIdleApps
             idleMinutes = try c.decodeIfPresent(Int.self, forKey: .idleMinutes) ?? d.idleMinutes
+            closeOldTabs = try c.decodeIfPresent(Bool.self, forKey: .closeOldTabs) ?? d.closeOldTabs
+            tabIdleMinutes = try c.decodeIfPresent(Int.self, forKey: .tabIdleMinutes) ?? d.tabIdleMinutes
+            keepSites = try c.decodeIfPresent([String].self, forKey: .keepSites) ?? d.keepSites
             registered = try c.decodeIfPresent([Rule].self, forKey: .registered) ?? []
             protected = try c.decodeIfPresent([String].self, forKey: .protected) ?? d.protected
         }

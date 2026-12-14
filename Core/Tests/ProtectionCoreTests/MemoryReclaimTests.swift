@@ -36,6 +36,17 @@ import Testing
         #expect(c[1].kind == .idleApp && abs(c[1].gb - 2.0) < 1e-9)   // 手伝いのプログラムの分も数える
         #expect(c[2].kind == .app)                                   // 1 分前に使った Slack は自動では閉じない
     }
+    /// 2026-12-14 Louis：開きっぱなしの可能性が高いものから順に閉じる
+    @Test func longestUnusedFirstAndWorkingAppsAreLeftAlone() {
+        func app(_ pid: Int32, _ gb: Double, hours: Double, working: Bool = false) -> P {
+            P(pid: pid, name: "a\(pid)", path: "/Applications/a\(pid)", appID: "x.a\(pid)", footprintGB: gb, isApp: true, idleSeconds: hours * 3600, isWorking: working)
+        }
+        let list = [app(10, 3, hours: 1), app(11, 0.5, hours: 8), app(12, 0.05, hours: 20), app(13, 2, hours: 9, working: true), app(14, 1, hours: 9),
+                    P(pid: 15, parent: 14, name: "helper", path: "/Applications/h", footprintGB: 0.1, isWorking: true)]
+        let c = MemoryReclaim.candidates(list, settings: settings(), selfPID: me)
+        #expect(c.filter { $0.kind == .idleApp }.map(\.pid) == [11, 10, 12], "長く使っていない順。ほとんど空かない小さいものは最後")
+        #expect(Set(c.filter { $0.kind == .app }.map(\.pid)) == [13, 14], "裏で働いているもの（手伝いのプログラムも見る）は自動では閉じない")
+    }
     @Test func planStopsWhenEnoughIsFreed() {
         let c = MemoryReclaim.candidates(list(), settings: settings(), selfPID: me, pidFiles: ["/run/suzu_voice.pid": 600])
         #expect(MemoryReclaim.plan(c, needGB: 1, settings: settings()).map(\.pid) == [600])
