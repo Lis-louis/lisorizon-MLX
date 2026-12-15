@@ -286,8 +286,6 @@ struct PendingApproval: Identifiable {
                 stop()
                 await pool.unloadForProtection(reason: .protection, detail: Self.memoryDetail(reading))
                 loaded = await pool.loaded
-                error = L("Mac を守るため、モデルをメモリから降ろしました。ほかの重いアプリを閉じるか、Mac を再起動してください。",
-                          "Models were unloaded to protect your Mac. Close other heavy apps or restart your Mac.")
             }
         } else { swapHaltSince = nil }
     }
@@ -341,26 +339,18 @@ struct PendingApproval: Identifiable {
     private func guardMemory() async {
         let models = loaded.map { MemoryGuard.Model(name: $0.name, busy: $0.busy || $0.loading, idleSeconds: $0.idleSeconds) }
         guard let action = memoryGuard.check(reading, models: models, now: ProcessInfo.processInfo.systemUptime) else { return }
-        let reason: MemoryGuard.Reason
         switch action {
         case .unload(let names, let r):
-            reason = r
             let names = names.filter { !(chatModel == $0 && generating) }
             if r == .idle { for n in names { await pool.unload(n, reason: .idle) } }
             else { await pool.unloadForProtection(names, reason: Self.unloadReason(r), detail: Self.memoryDetail(reading)) }
             loaded = await pool.loaded
         case .unloadAll(let r):
-            reason = r
             stop()
             await pool.unloadForProtection(reason: Self.unloadReason(r), detail: Self.memoryDetail(reading))
             loaded = await pool.loaded
         }
-        switch reason {
-        case .idle: break   // しばらく使っていないだけなので、知らせない（次に送ると読み込み直す）
-        case .pressure, .swapping, .swapGrew:
-            error = L("Mac のメモリが足りなくなりそうだったので、スワップを防ぐためにモデルをメモリから降ろしました。ほかのアプリを閉じてから、もう一度読み込んでください。",
-                      "Your Mac was running low on memory, so the model was unloaded to prevent swapping. Close other apps, then load it again.")
-        }
+        // 降ろしたことは窓で知らせない（2026-12-15 Louis）。理由は記録と状態（last_unload）に残り、次に送ると読み込み直す
     }
 
     private static func unloadReason(_ r: MemoryGuard.Reason) -> UnloadReason {
