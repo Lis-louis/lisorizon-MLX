@@ -38,7 +38,8 @@
 - **Many apps, many models**: loads the model an app asks for and swaps models within a memory limit. Requests that arrive together are handled in turn.
 - **Tool calls and images**: supports OpenAI-style `tools` and images (`image_url` data URLs).
 - **Per-app keys and priority**: choose which apps go first, and optionally refuse apps without a key.
-- **Native**: made with Swift, SwiftUI and [MLX](https://github.com/ml-explore/mlx-swift). English and Japanese, light and dark.
+- **English and Japanese**: follows your Mac's language, or choose one in **Settings → General** (or the lisorizon-MLX menu). It changes right away.
+- **Native**: made with Swift, SwiftUI and [MLX](https://github.com/ml-explore/mlx-swift). Light and dark.
 
 This app is in development.
 

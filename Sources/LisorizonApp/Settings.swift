@@ -85,6 +85,11 @@ struct SettingsView: View {
 struct GeneralPane: View {
     @Bindable var state: AppState
     var body: some View {
+        Section(L("言葉", "Language")) {
+            LanguagePicker(state: state)
+            note(L("すぐに変わります。macOS が出す部分（「編集」などのメニューや、ファイルを選ぶ窓）は、次にアプリを開いたときに変わります。",
+                   "Changes right away. Parts shown by macOS, such as the Edit menu and file dialogs, change the next time you open the app."))
+        }
         Section(L("動かし方", "Running")) {
             Toggle(L("窓を閉じてもメニューバーで動き続ける", "Keep running in the menu bar after closing the window"), isOn: $state.config.general.keepRunning)
             Toggle(L("ログインしたら、窓を出さずに API を始める", "At login, start the API without opening a window"), isOn: $state.config.general.openAtLogin)
@@ -106,9 +111,6 @@ struct GeneralPane: View {
             LabeledContent(L("場所", "Location")) { Text(Paths.config.path).font(.caption.monospaced()).textSelection(.enabled) }
             note(L("アプリと CLI（lisorizon）は同じ設定を使います。どちらで変えても、もう一方に効きます。", "The app and the CLI (lisorizon) share these settings. A change in one applies to the other."))
             Button(L("Finder で見る", "Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([Paths.config]) }
-        }
-        Section(L("言葉", "Language")) {
-            note(L("画面の言葉は、Mac の言語の設定に合わせて日本語か英語になります。", "The app uses Japanese or English, following your Mac's language setting."))
         }
     }
 }

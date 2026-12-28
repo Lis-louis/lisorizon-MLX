@@ -75,6 +75,7 @@ import ProtectionCore
             CommandGroup(after: .appInfo) {
                 Button(L("アップデートを確かめる…", "Check for Updates…")) { Task { await state.checkForUpdates(manual: true) } }.disabled(state.checkingUpdate)
                 Button(L("ライセンス…", "Licenses…")) { licenses = true }
+                LanguagePicker(state: state)
             }
             CommandGroup(replacing: .newItem) {
                 Button(L("新しい会話", "New Chat")) { state.newConversation(.chat) }.keyboardShortcut("n").disabled(state.generating)

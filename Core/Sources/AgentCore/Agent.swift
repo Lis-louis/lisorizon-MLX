@@ -551,5 +551,5 @@ public final class AgentRunner: @unchecked Sendable {
     }
 
     /// 画面の言葉（AgentCore には L が無いため）
-    public static func say(_ ja: String, _ en: String) -> String { Locale.preferredLanguages.first?.hasPrefix("ja") == true ? ja : en }
+    public static func say(_ ja: String, _ en: String) -> String { AppLanguage.shared.isJapanese ? ja : en }
 }

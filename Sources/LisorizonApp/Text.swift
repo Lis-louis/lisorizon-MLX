@@ -1,8 +1,22 @@
+import AgentCore
 import Foundation
 import ProtectionCore
+import SwiftUI
 
-/// 画面の言葉。Mac の言語が日本語なら日本語、それ以外は英語。
-func L(_ ja: String, _ en: String) -> String { Locale.preferredLanguages.first?.hasPrefix("ja") == true ? ja : en }
+/// 画面の言葉。設定で選んだ言葉か、「自動」なら Mac の言語が日本語のとき日本語、それ以外は英語。
+func L(_ ja: String, _ en: String) -> String { AppLanguage.shared.isJapanese ? ja : en }
+
+/// 言葉を選ぶところ。どちらの言葉しか読めなくても見つけられるように、両方で書く
+struct LanguagePicker: View {
+    @Bindable var state: AppState
+    var body: some View {
+        Picker("言語 / Language", selection: $state.config.general.language) {
+            Text(L("自動（Mac に合わせる）", "Automatic (match this Mac)")).tag(LanguageChoice.auto)
+            Text(verbatim: "日本語").tag(LanguageChoice.ja)
+            Text(verbatim: "English").tag(LanguageChoice.en)
+        }
+    }
+}
 
 extension HaltReason {
     var text: String {

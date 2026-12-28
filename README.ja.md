@@ -38,7 +38,8 @@
 - **画像をつくる**：文から画像をつくる・手持ちの画像を変える。すべて Mac の中で行い、専用の画面・会話・API から使える
 - **道具呼び出しと画像**：OpenAI の形の `tools` と、画像（`image_url` の data: URL）に対応
 - **アプリごとの鍵と優先度**：どのアプリの頼みを先にするかを決められる。鍵のないアプリを断ることもできる
-- **ネイティブ**：Swift・SwiftUI・[MLX](https://github.com/ml-explore/mlx-swift) で作成。日本語と英語、ライトとダークに対応
+- **日本語と英語**：Mac の言語に合わせて表示。「設定」→「一般」（または lisorizon-MLX のメニュー）でどちらかに決めることもでき、すぐに変わる
+- **ネイティブ**：Swift・SwiftUI・[MLX](https://github.com/ml-explore/mlx-swift) で作成。ライトとダークに対応
 
 開発中です。
 

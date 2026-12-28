@@ -143,6 +143,7 @@ struct PendingApproval: Identifiable {
         let args = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         let cfg = ConfigFile.load() ?? Self.migrate()
         config = cfg
+        AppLanguage.shared.choice = cfg.general.language
         let sensors = MacSensorReader()
         governor = Governor(settings: cfg.protection.level.settings, read: { sensors.read() })
         // 起動の指定（-port 18081 など）。文字でも数でも受ける
@@ -206,6 +207,10 @@ struct PendingApproval: Identifiable {
         let n = config.normalized
         if n != config { config = n; return }
         try? ConfigFile.save(config)
+        if old.general.language != config.general.language {
+            AppLanguage.shared.choice = config.general.language
+            if !Paths.isCustomHome { AppLanguage.saveForSystemParts(config.general.language) }
+        }
         if old.general.openAtLogin != config.general.openAtLogin { LoginItem.set(config.general.openAtLogin) }
         if !old.memory.closeOldTabs, config.memory.closeOldTabs { askTabPermission() }
         if old.protection.level != config.protection.level { governor.settings = config.protection.level.settings }

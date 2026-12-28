@@ -46,6 +46,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public init() {}
 
     public struct General: Codable, Sendable, Equatable {
+        /// 画面の言葉（auto なら Mac の言語に合わせる）
+        public var language = LanguageChoice.auto
         /// 窓を閉じてもメニューバーで動き続ける
         public var keepRunning = false
         /// 新しい版が出たら知らせる（1 日に 1 回、GitHub に問い合わせる）
@@ -175,7 +177,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public mutating func reset(_ section: String) {
         let d = AppConfig()
         switch section {
-        case "general": general = d.general
+        case "general": let language = general.language; general = d.general; general.language = language
         case "skills": agent.skills = [:]
         case "protection": protection = d.protection
         case "models": let folder = models.folder; models = d.models; models.folder = folder
@@ -246,6 +248,7 @@ extension AppConfig {
 extension AppConfig.General {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        language = (try? c.decodeIfPresent(LanguageChoice.self, forKey: .language)) ?? .auto
         keepRunning = try c.decodeIfPresent(Bool.self, forKey: .keepRunning) ?? false
         checkUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkUpdates) ?? true
         openAtLogin = try c.decodeIfPresent(Bool.self, forKey: .openAtLogin) ?? true
