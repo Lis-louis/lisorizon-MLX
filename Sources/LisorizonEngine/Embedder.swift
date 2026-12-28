@@ -12,6 +12,14 @@ public enum ModelKind: String, Sendable, Hashable {
     case embedding
     /// 画像を作るモデル（POST /v1/images/generations で使う。MediaCatalog にあるもの）
     case image
+    /// 動画を作るモデル（POST /v1/videos で使う。MediaCatalog にあるもの）
+    case video
+
+    /// 学習の間だけ取る場所（一覧には出ない）
+    case training
+
+    /// 補助プログラムが、作っている間だけ使うモデルか
+    public var isMedia: Bool { self == .image || self == .video }
 
     /// 埋め込みのモデルと見なすのは、次のどれか：
     /// 1. sentence-transformers の形（modules.json・config_sentence_transformers.json・1_Pooling）

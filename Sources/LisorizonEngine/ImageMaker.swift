@@ -3,7 +3,7 @@ import Foundation
 import ProtectionCore
 import ServerCore
 
-/// 画像を作るモデル。計算は補助プログラム（lisorizon-media）がするので、作っている間だけメモリを使う。
+/// 画像か動画を作るモデル。計算は補助プログラム（lisorizon-media）がするので、作っている間だけメモリを使う。
 /// 会話のモデルと同じ順番待ち（gate）を通る（GPU を取り合わない）
 public final class ImageMaker: Sendable {
     public let name: String
@@ -45,19 +45,49 @@ public final class ImageMaker: Sendable {
         return try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
     }
 
+    /// 元の画像を、作る間だけ自分しか読めないファイルに置く
+    private static func keep(_ data: Data?) throws -> URL? {
+        guard let data else { return nil }
+        let u = FileManager.default.temporaryDirectory.appending(path: "lisorizon-source-\(UUID().uuidString)")
+        try Paths.writePrivate(data, to: u)
+        return u
+    }
+
     private func run(_ r: ImageRequest, _ folder: URL, _ name: String, _ pacer: any Pacer, _ progress: @escaping @Sendable (MediaEvent) -> Void) async throws -> [MediaRunner.Made] {
         let fm = FileManager.default
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        var source: URL?
-        if let data = r.source {
-            let u = fm.temporaryDirectory.appending(path: "lisorizon-source-\(UUID().uuidString)")
-            try Paths.writePrivate(data, to: u)
-            source = u
-        }
+        let source = try Self.keep(r.source)
         defer { if let source { try? fm.removeItem(at: source) } }
         let job = MediaJob(request: r, model: model.paths(at: directory), steps: model.steps, cfg: model.cfg,
                            seed: r.seed ?? Int.random(in: 0...Int(Int32.max)), folder: folder, name: name, source: source)
-        return try await MediaRunner.run(helper: helper, job: job, rest: { work, cancelled in pacer.rest(afterWork: work, cancelled: cancelled) }, progress: progress)
+        return try await MediaRunner.run(helper: helper, job: job, limitGB: model.limitGB, rest: { work, cancelled in pacer.rest(afterWork: work, cancelled: cancelled) }, progress: progress)
+    }
+
+    /// 動画を作り、MP4 にして folder に保存する。取り消すと補助プログラムを終わらせ、途中のものは残さない
+    public func makeVideo(_ r: VideoRequest, into folder: URL, name: String, pacer: any Pacer, priority: Priority = .normal, owner: String = "",
+                          progress: @escaping @Sendable (MediaEvent) -> Void = { _ in }) async throws -> MediaRunner.Made {
+        let job = Task { [self] in
+            try await turn.enter(priority, owner: owner)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let source = try Self.keep(r.source)
+                defer { if let source { try? FileManager.default.removeItem(at: source) } }
+                let work = MediaJob(request: ImageRequest(prompt: r.prompt, width: r.width, height: r.height), model: model.paths(at: directory), steps: model.steps, cfg: model.cfg,
+                                    seed: r.seed ?? Int.random(in: 0...Int(Int32.max)), folder: folder, name: name, source: source,
+                                    video: .init(frames: r.frames, fps: VideoRequest.fps, method: model.method, sigmas: model.sigmas))
+                let made = try await MediaRunner.run(helper: helper, job: work, limitGB: model.limitGB, rest: { w, cancelled in pacer.rest(afterWork: w, cancelled: cancelled) }, progress: progress)
+                guard let raw = made.first else { throw APIError(500, "no video was made") }
+                defer { try? FileManager.default.removeItem(at: raw.url) }
+                let out = folder.appending(path: name + ".mp4")
+                do { try await MovieWriter.write(raw.url, width: r.width, height: r.height, fps: VideoRequest.fps, to: out) }
+                catch { try? FileManager.default.removeItem(at: out); throw error }
+                await turn.leave()
+                return MediaRunner.Made(url: out, seed: raw.seed)
+            } catch { await turn.leave(); throw error }
+        }
+        let id = jobs.add { job.cancel() }
+        defer { jobs.remove(id) }
+        return try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
     }
 
     /// 作っている途中なら取り消して、終わるのを待つ

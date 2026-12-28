@@ -99,6 +99,15 @@ import Testing
         await #expect(throws: APIError.self) { try await MediaRunner.run(helper: URL(fileURLWithPath: "/nonexistent"), job: self.job(told.folder), rest: { _, _ in }) }
     }
 
+    @Test func aHelperThatUsesTooMuchMemoryIsStoppedInTheMiddleOfAStep() async throws {
+        let f = try fake("exec sleep 30")
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        let began = ProcessInfo.processInfo.systemUptime
+        let e = await #expect(throws: APIError.self) { try await MediaRunner.run(helper: f.helper, job: self.job(f.folder), limitGB: 0.0001, rest: { _, _ in }) }
+        #expect(e?.code == APIError.memoryLow && ProcessInfo.processInfo.systemUptime - began < 10)
+        #expect(MediaRunner.footprintGB(getpid()) > 0.001)
+    }
+
     @Test func cancellingStopsTheHelperAndRemovesPartialImages() async throws {
         let f = try fake(#"""
         : > "$(dirname "$0")/a.png"

@@ -1,9 +1,11 @@
+import AVKit
 import AppKit
+import LisorizonEngine
 import ServerCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 「画像をつくる」画面。上に頼み、下に作ったもの
+/// 「画像・動画をつくる」画面。上に頼み、下に作ったもの
 struct CreateView: View {
     @Bindable var state: AppState
     @Bindable var studio: Studio
@@ -15,23 +17,29 @@ struct CreateView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                if state.models.contains(where: { $0.kind == .image }) { form } else { download }
+                Picker(L("つくるもの", "Create"), selection: $studio.mode) {
+                    Text(L("画像", "Image")).tag(Studio.Mode.image)
+                    Text(L("動画", "Video")).tag(Studio.Mode.video)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(studio.working)
+                if state.models.contains(where: { $0.kind == (video ? .video : .image) }) { form } else { download }
                 gallery
             }
             .frame(maxWidth: 820).padding(28).frame(maxWidth: .infinity)
         }
         .background(Look.canvas)
-        .navigationTitle(L("画像をつくる", "Create Images"))
+        .navigationTitle(L("画像・動画をつくる", "Create"))
         .navigationSubtitle("")
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.png, .jpeg]) { if case .success(let u) = $0 { studio.source = u } }
         .sheet(item: $opened) { ImageSheet(item: $0) }
     }
 
+    private var video: Bool { studio.mode == .video }
+
     // MARK: 頼み
 
     private var form: some View {
         VStack(alignment: .leading, spacing: 14) {
-            TextField(L("どんな画像をつくりますか？", "What would you like to create?"), text: $studio.prompt, axis: .vertical)
+            TextField(video ? L("どんな動画をつくりますか？（英語の方が正確です）", "Describe the video: subject, movement, place") : L("どんな画像をつくりますか？", "What would you like to create?"), text: $studio.prompt, axis: .vertical)
                 .textFieldStyle(.plain).font(.title3).lineLimit(3...8)
             if let s = studio.source {
                 HStack(spacing: 6) {
@@ -46,6 +54,7 @@ struct CreateView: View {
                 VStack(alignment: .leading, spacing: 12) { HStack(spacing: 14) { options }; action }
             }
             if !studio.seedIsValid { Text(L("種は 0 から 2147483647 までの数です。", "The seed must be a number from 0 to 2147483647.")).font(.caption).foregroundStyle(Look.pink) }
+            if video { estimate }
             if studio.working { progress }
             if let p = studio.problem { Label(p, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(Look.pink).textSelection(.enabled) }
         }
@@ -54,7 +63,40 @@ struct CreateView: View {
         .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.quaternary) }
     }
 
+    private var estimate: some View {
+        let m = max(1, Int((studio.videoEstimate / 60).rounded()))
+        return Text(L("音のない短い動画です。この設定では、およそ \(m) 分かかります（M6 で測った目安。Mac が熱いときは、もっとかかります）。その間、会話の返事は待ちます。",
+                      "A short clip without sound. These settings take about \(m) min (measured on an M6; longer when your Mac is hot). Chats wait until it finishes."))
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
     @ViewBuilder private var options: some View {
+        if video { videoOptions } else { imageOptions }
+    }
+
+    @ViewBuilder private var videoOptions: some View {
+        Picker(L("大きさ", "Size"), selection: $studio.shape) {
+            Text(L("横長", "Landscape")).tag(Studio.Shape.landscape)
+            Text(L("縦長", "Portrait")).tag(Studio.Shape.portrait)
+            Text(L("横長・大きめ", "Landscape, larger")).tag(Studio.Shape.landscapeLarge)
+            Text(L("縦長・大きめ", "Portrait, larger")).tag(Studio.Shape.portraitLarge)
+        }.fixedSize()
+        Stepper(value: $studio.seconds, in: VideoRequest.secondsRange) { Text(L("\(studio.seconds) 秒", "\(studio.seconds) s")).monospacedDigit() }.fixedSize()
+        seedField
+        sourceButton
+    }
+
+    private var sourceButton: some View {
+        Button { choosing = true } label: { Label(L("元の画像", "Source Image"), systemImage: "photo.badge.plus") }
+            .help(video ? L("この画像から始まる動画にします。形がちがえば、真ん中を使います。", "Starts the video from this image. If the shape differs, the center is used.") : L("この画像を、文のとおりに変えます。", "Changes this image as you describe."))
+    }
+
+    private var seedField: some View {
+        TextField(L("種", "Seed"), text: $studio.seed, prompt: Text(L("種（自動）", "Seed (auto)"))).frame(width: 110)
+            .help(L("同じ種と同じ文なら、同じものになります。", "The same seed and prompt make the same result."))
+    }
+
+    @ViewBuilder private var imageOptions: some View {
         Picker(L("大きさ", "Size"), selection: $studio.size) {
             Text(L("正方形", "Square")).tag(Studio.Size.square)
             Text(L("横長", "Landscape")).tag(Studio.Size.landscape)
@@ -62,10 +104,8 @@ struct CreateView: View {
             Text(L("小さい・速い", "Small, faster")).tag(Studio.Size.small)
         }.fixedSize()
         Stepper(value: $studio.count, in: 1...ImageRequest.maxCount) { Text(L("\(studio.count) 枚", studio.count == 1 ? "1 image" : "\(studio.count) images")).monospacedDigit() }.fixedSize()
-        TextField(L("種", "Seed"), text: $studio.seed, prompt: Text(L("種（自動）", "Seed (auto)"))).frame(width: 110)
-            .help(L("同じ種と同じ文なら、同じ画像になります。", "The same seed and prompt make the same image."))
-        Button { choosing = true } label: { Label(L("元の画像", "Source Image"), systemImage: "photo.badge.plus") }
-            .help(L("この画像を、文のとおりに変えます。", "Changes this image as you describe."))
+        seedField
+        sourceButton
     }
 
     @ViewBuilder private var action: some View {
@@ -91,11 +131,11 @@ struct CreateView: View {
     // MARK: モデルがまだ無いとき
 
     private var download: some View {
-        let m = MediaCatalog.models[0]
+        let m = MediaCatalog.models(video ? .video : .image)[0]
         return VStack(alignment: .leading, spacing: 12) {
-            Text(L("画像のモデルを入れる", "Get an image model")).font(.title2.weight(.semibold))
-            Text(L("画像はこの Mac の中だけでつくります。初めに \(m.id)（\(String(format: "%.1f", Double(m.bytes) / 1e9)) GB・\(m.license)）をダウンロードします。止めても、続きから取れます。",
-                   "Images are made entirely on this Mac. First, download \(m.id) (\(String(format: "%.1f", Double(m.bytes) / 1e9)) GB, \(m.license)). If it stops, it continues where it left off."))
+            Text(video ? L("動画のモデルを入れる", "Get a video model") : L("画像のモデルを入れる", "Get an image model")).font(.title2.weight(.semibold))
+            Text(L("画像も動画も、この Mac の中だけでつくります。初めに \(m.id)（\(String(format: "%.1f", Double(m.bytes) / 1e9)) GB・\(m.license)）をダウンロードします。止めても、続きから取れます。",
+                   "Images and videos are made entirely on this Mac. First, download \(m.id) (\(String(format: "%.1f", Double(m.bytes) / 1e9)) GB, \(m.license)). If it stops, it continues where it left off."))
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let p = state.download {
                 HStack {
@@ -117,13 +157,18 @@ struct CreateView: View {
         if !studio.items.isEmpty {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 180), spacing: 14)], spacing: 14) {
                 ForEach(studio.items) { i in
-                    Button { opened = i } label: { Thumbnail(url: i.url).frame(height: 180).clipShape(.rect(cornerRadius: 12, style: .continuous)) }
+                    Button { opened = i } label: { Thumbnail(url: i.url).frame(height: 180)
+                        .overlay { if i.seconds != nil { Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white).shadow(radius: 4).accessibilityHidden(true) } }
+                        .clipShape(.rect(cornerRadius: 12, style: .continuous)) }
                         .buttonStyle(.plain).help(i.prompt).accessibilityLabel(i.prompt)
                         .contextMenu {
                             ImageActions(url: i.url)
                             Divider()
                             Button(L("同じ設定を使う", "Use These Settings")) { studio.reuse(i) }
-                            Button(L("これを元にする", "Use as Source")) { studio.source = i.url }
+                            if i.seconds == nil {
+                                Button(L("これを元にする", "Use as Source")) { studio.mode = .image; studio.source = i.url }
+                                Button(L("これを動かす", "Animate This")) { studio.mode = .video; studio.source = i.url; studio.shape = i.height > i.width ? .portrait : .landscape }
+                            }
                             Divider()
                             Button(L("ゴミ箱に入れる", "Move to Trash"), role: .destructive) { studio.delete(i) }
                         }
@@ -137,8 +182,10 @@ struct ImageActions: View {
     let url: URL
     var body: some View {
         Button(L("コピー", "Copy")) {
-            guard let i = NSImage(contentsOf: url) else { return }
-            NSPasteboard.general.clearContents(); NSPasteboard.general.writeObjects([i])
+            // 動画はファイルとして入れる
+            let item: (any NSPasteboardWriting)? = url.pathExtension == "mp4" ? url as NSURL : NSImage(contentsOf: url)
+            guard let item else { return }
+            NSPasteboard.general.clearContents(); NSPasteboard.general.writeObjects([item])
         }
         Button(L("Finder で見る", "Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
     }
@@ -149,7 +196,8 @@ private struct ImageSheet: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(spacing: 14) {
-            Thumbnail(url: item.url, side: 1536, fill: false).frame(minWidth: 480, maxWidth: 760, minHeight: 400, maxHeight: 620)
+            Group { if item.seconds != nil { MoviePlayer(url: item.url) } else { Thumbnail(url: item.url, side: 1536, fill: false) } }
+                .frame(minWidth: 480, maxWidth: 760, minHeight: 400, maxHeight: 620)
             Text(item.prompt).font(.callout).textSelection(.enabled).lineLimit(4).frame(maxWidth: 700)
             HStack {
                 Text("\(item.width) × \(item.height) · " + L("種", "seed") + " \(String(item.seed)) · \(item.model)").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -158,6 +206,21 @@ private struct ImageSheet: View {
                 Button(L("閉じる", "Close")) { dismiss() }.keyboardShortcut(.defaultAction)
             }
         }.padding(18)
+    }
+}
+
+/// 作った動画をくり返し流す
+struct MoviePlayer: View {
+    let url: URL
+    @State private var player = AVQueuePlayer()
+    @State private var loop: AVPlayerLooper?
+    var body: some View {
+        VideoPlayer(player: player)
+            .onAppear {
+                guard loop == nil else { return }
+                loop = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+            }
+            .onDisappear { player.pause() }
     }
 }
 
@@ -175,6 +238,12 @@ struct Thumbnail: View {
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity).clipped().contentShape(Rectangle())
         .task(id: url) {
             let url = url, side = side
+            if url.pathExtension == "mp4" {
+                let g = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                g.maximumSize = CGSize(width: side, height: side)
+                image = try? await g.image(at: .zero).image
+                return
+            }
             image = await Task.detached {
                 guard let s = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
                 return CGImageSourceCreateThumbnailAtIndex(s, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: side] as CFDictionary)

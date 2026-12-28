@@ -5,7 +5,7 @@ import ServerCore
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general, protection, models, memory, chat, agent, skills, schedules, web, api, cli
+    case general, protection, models, memory, chat, library, agent, skills, schedules, web, api, cli
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -14,6 +14,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .models: L("モデル", "Models")
         case .memory: L("メモリ", "Memory")
         case .chat: L("会話", "Chat")
+        case .library: L("資料", "Library")
         case .agent: L("エージェント", "Agent")
         case .skills: L("スキル", "Skills")
         case .schedules: L("定期実行", "Schedules")
@@ -29,6 +30,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .models: "cube.transparent"
         case .memory: "memorychip"
         case .chat: "bubble.left.and.text.bubble.right"
+        case .library: "books.vertical"
         case .agent: "wrench.and.screwdriver"
         case .skills: "book.pages"
         case .schedules: "alarm"
@@ -38,7 +40,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         }
     }
     /// 「おすすめに戻す」で戻す設定のまとまり
-    var section: String? { self == .schedules ? nil : rawValue }
+    var section: String? { self == .schedules || self == .library ? nil : rawValue }
 }
 
 struct SettingsView: View {
@@ -62,6 +64,7 @@ struct SettingsView: View {
                 case .models: ModelsPane(state: state)
                 case .memory: MemoryPane(state: state)
                 case .chat: ChatPane(state: state)
+                case .library: LibraryPane(state: state)
                 case .agent: AgentPane(state: state)
                 case .skills: SkillsPane(state: state)
                 case .schedules: SchedulesPane(state: state)

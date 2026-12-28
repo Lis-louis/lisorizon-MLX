@@ -35,6 +35,8 @@ let package = Package(
             .product(name: "AgentCore", package: "Core"),
             .product(name: "ServerCore", package: "Core"),
         ]),
+        // 会話の学習（LoRA）をする補助プログラム。アプリの中に入れ、学習のときだけ動く
+        .executableTarget(name: "lisorizon-train", dependencies: ["LisorizonEngine", .product(name: "ServerCore", package: "Core")]),
         .executableTarget(name: "lisorizon-bench", dependencies: [
             "LisorizonEngine",
             .product(name: "ProtectionCore", package: "Core"),

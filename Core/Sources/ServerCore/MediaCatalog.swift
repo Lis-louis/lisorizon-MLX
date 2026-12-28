@@ -19,17 +19,23 @@ public struct MediaFile: Sendable, Equatable {
 
 /// 画像を作るモデル（部品の組み合わせ）
 public struct MediaModel: Sendable, Equatable, Identifiable {
+    public enum Kind: Sendable { case image, video }
     public var id: String
+    public var kind: Kind
     public var license: String
     public var files: [MediaFile]
     public var steps: Int
     public var cfg: Double
+    /// 計算のしかたと、決まった刻み（少ない回数で作るように学んだモデルだけ）
+    public var method: String, sigmas: [Double]
     /// 作っている間に使う最大のメモリ（GB）。ファイルの合計ではなく、測った値（M6 で 1024²・元の画像ありのとき 5.1）
     public var memoryGB: Double
-    public init(id: String, license: String, files: [MediaFile], steps: Int, cfg: Double, memoryGB: Double) {
-        self.memoryGB = memoryGB; self.id = id; self.license = license; self.files = files; self.steps = steps; self.cfg = cfg
+    public init(id: String, license: String, files: [MediaFile], steps: Int, cfg: Double, memoryGB: Double, kind: Kind = .image, method: String = "euler", sigmas: [Double] = []) {
+        self.kind = kind; self.method = method; self.sigmas = sigmas; self.memoryGB = memoryGB; self.id = id; self.license = license; self.files = files; self.steps = steps; self.cfg = cfg
     }
 
+    /// 見込みをこれだけ超えたら、作るのをやめる（GB）
+    public var limitGB: Double { memoryGB * 1.5 }
     public var bytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
     /// モデルのフォルダの中の置き場所
     public func directory(in models: URL) -> URL {
@@ -59,7 +65,18 @@ public enum MediaCatalog {
             MediaFile(key: "vae_path", repo: "black-forest-labs/FLUX.2-small-decoder", revision: "a3efc24f613ef42d9428af62fdbd6f5fd8856c4a",
                       name: "full_encoder_small_decoder.safetensors", bytes: 249_519_092, sha256: "ea4273f02d1fafbf8e1d1c2cf6018ed8748652eb0bf34f2dd91171f16f15ab62"),
         ], steps: 4, cfg: 1, memoryGB: 5.2),
+        // 3 回で作れるように学んだ 5B。1.3B を 20 回かけるより速く、大きく、きれい（M6 で 832x480・2 秒が約 1 分）
+        MediaModel(id: "FastWan2.2-TI2V-5B", license: "Apache-2.0 / MIT", files: [
+            MediaFile(key: "diffusion_model_path", repo: "Green-Sky/FastWan2.2-TI2V-5B-FullAttn-GGUF", revision: "3e8fe5537b1200654868aa24ea8d0f4012fb3a1e",
+                      name: "FastWan2.2-TI2V-5B-q6_k.gguf", bytes: 4_210_247_200, sha256: "416a87e30f2328dbefd7666ac90b395ead74f443748ff31c83483ac4ac6121cc"),
+            MediaFile(key: "t5xxl_path", repo: "city96/umt5-xxl-encoder-gguf", revision: "b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7",
+                      name: "umt5-xxl-encoder-Q4_K_M.gguf", bytes: 3_655_145_312, sha256: "17cf97a5bbbc60a646d6105b832b6f657ce904a8a1ad970e4b59df0c67584a40"),
+            // 仕上げの部品。元の VAE は Metal でとても遅いので、小さい方を使う
+            MediaFile(key: "taesd_path", url: URL(string: "https://raw.githubusercontent.com/madebyollin/taehv/9055eee0391548d1787938d040a161cbe396bf98/safetensors/taew2_2.safetensors")!,
+                      name: "taew2_2.safetensors", bytes: 22_848_048, sha256: "b84609b2a133d48434bd9636bfcb44bf05168dc436e2d3cecf26256faa1f5325"),
+        ], steps: 3, cfg: 1, memoryGB: 5.7, kind: .video, method: "lcm", sigmas: [1, 0.757, 0.522, 0]),
     ]
+    public static func models(_ kind: MediaModel.Kind) -> [MediaModel] { models.filter { $0.kind == kind } }
     public static func model(_ id: String) -> MediaModel? { models.first { $0.id == id } }
 }
 

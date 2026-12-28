@@ -20,6 +20,8 @@ public enum Toolbox {
         Entry(name: "make_folder", ja: "フォルダを作る", en: "Make folders", modes: [.chat, .work]),
         Entry(name: "run_command", ja: "コマンドを動かす（作業モード）", en: "Run commands (work mode)", modes: [.work]),
         Entry(name: "generate_image", ja: "画像をつくる", en: "Make images", modes: [.chat, .work]),
+        Entry(name: "generate_video", ja: "動画をつくる", en: "Make videos", modes: [.chat, .work]),
+        Entry(name: "search_library", ja: "資料から探す", en: "Search your documents", modes: [.chat, .work]),
         Entry(name: "web_search", ja: "Web で調べる", en: "Search the web", modes: [.chat, .work]),
         Entry(name: "web_fetch", ja: "Web のページを読む", en: "Read web pages", modes: [.chat, .work]),
         Entry(name: "remember", ja: "覚えておく", en: "Remember things", modes: [.chat]),

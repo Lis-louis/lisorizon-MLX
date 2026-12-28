@@ -137,7 +137,11 @@ struct PendingApproval: Identifiable {
 
     /// 画像をつくるところと、その画面を出しているか
     let studio: Studio
-    var creating = false
+    let library: LibraryKeeper
+    let training: TrainingDesk
+    /// 右側に出す画面
+    enum Page { case chat, create, train }
+    var page = Page.chat
 
     init() {
         let args = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
@@ -154,6 +158,8 @@ struct PendingApproval: Identifiable {
         self.modelLog = modelLog
         pool = ModelPool(policy: .init(budgetGB: 1), log: { modelLog.write($0) })
         studio = Studio(pool: pool, governor: governor)
+        library = LibraryKeeper(pool: pool, governor: governor)
+        training = TrainingDesk(pool: pool, governor: governor)
         modelLog.write("start version=\(Self.version) hidden=\(hidden)")
         cliKey = CLIToken.key()
         keys = Self.loadKeys()
@@ -163,6 +169,7 @@ struct PendingApproval: Identifiable {
         share()
         applyPolicy()
         governor.start()
+        training.changed = { [weak self] in self?.refresh() }
         refresh()
         reloadList()
         memoryItems = memory.items
@@ -411,7 +418,7 @@ struct PendingApproval: Identifiable {
 
     func newConversation(_ mode: ConversationMode, workspace: URL? = nil, project: UUID? = nil) {
         guard !generating else { return }
-        creating = false
+        page = .chat
         current = Conversation(mode: mode, model: chatModel, workspace: workspace?.path)
         current.project = project
         // プロジェクトのモデルが読み込んであれば、それに切り替える
@@ -422,7 +429,7 @@ struct PendingApproval: Identifiable {
 
     func open(_ id: UUID) {
         guard !generating else { return }
-        creating = false
+        page = .chat
         guard id != current.id, let c = store.load(id) else { return }
         current = c; usage = nil; attachments = []
         if let m = c.model, loaded.contains(where: { $0.name == m && !$0.loading }) { chatModel = m }
@@ -507,9 +514,11 @@ struct PendingApproval: Identifiable {
         }
     }
 
-    /// アプリだけの道具。画像の道具は、画像のモデルがあるときだけ
+    /// アプリだけの道具。画像・動画の道具はそのモデルがあるとき、資料の道具はフォルダを足したときだけ
     var appTools: [any AgentTool] {
         AppTools.all + (models.contains { $0.kind == .image } ? [GenerateImageTool(studio: studio)] : [])
+            + (models.contains { $0.kind == .video } ? [GenerateVideoTool(studio: studio)] : [])
+            + (config.library.folders.isEmpty ? [] : [SearchLibraryTool { [library, folders = config.library.folders] in try await library.find($0, in: folders) }])
     }
 
     var client: LocalModelClient {
@@ -737,6 +746,8 @@ struct PendingApproval: Identifiable {
         stop()
         server?.stop(); downloadJob?.cancel()
         await studio.stop()
+        await library.stop()
+        await training.stop()
         await mcp.stopAll()
         while loadingName != nil { try? await Task.sleep(for: .milliseconds(100)) }
         await unloadAll()
@@ -785,8 +796,13 @@ enum ModelScanner {
             for u in level { if let m = model(u) { found.append(m) } else { next += children(u) } }
             level = Array(next.prefix(500))
         }
-        // 画像のモデルは、部品が全部そろっているものだけ
-        found += MediaCatalog.models.filter { $0.isInstalled(in: folder) }.map { ModelInfo(name: $0.id, url: $0.directory(in: folder), gb: PoolPlanner.size(measuredGB: $0.memoryGB), kind: .image) }
+        // 画像と動画のモデルは、部品が全部そろっているものだけ
+        found += MediaCatalog.models.filter { $0.isInstalled(in: folder) }.map { ModelInfo(name: $0.id, url: $0.directory(in: folder), gb: PoolPlanner.size(measuredGB: $0.memoryGB), kind: $0.kind == .video ? .video : .image) }
+        // 学習した追加分：元のモデルがあり、学習したときから変わっていないものだけ
+        for (a, dir) in AdapterInfo.all(in: TrainingDesk.folder) {
+            guard let b = found.first(where: { $0.name == a.base && $0.kind == .chat }), AdapterInfo.fingerprint(b.url) == a.fingerprint else { continue }
+            found.append(ModelInfo(name: a.model, url: b.url, gb: b.gb, adapter: dir))
+        }
         // 同じ名前は最初の 1 つだけ（名前で選ぶため）
         var seen = Set<String>()
         return found.sorted { $0.url.path < $1.url.path }.filter { seen.insert($0.name).inserted }.sorted { $0.name < $1.name }

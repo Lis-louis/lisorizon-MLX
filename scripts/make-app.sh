@@ -1,8 +1,8 @@
 #!/bin/zsh
-# ビルド済みの部品から build/lisorizon-MLX.app を作る（この Mac で試す用。配布用の署名はしていない）
+# ビルド済みの部品から build/lisorizon-MLX.app（引数があればそこ）を作る（この Mac で試す用。配布用の署名はしていない）
 set -e
 cd "${0:h}/.."
-P=build/derived/Build/Products/Release; A=build/lisorizon-MLX.app
+P=build/derived/Build/Products/Release; A=${1:-build/lisorizon-MLX.app}   # 開いているアプリを上書きしないよう、別の場所にも作れる
 [[ -x build/media/lisorizon-media ]] || { echo "error: run scripts/build-media.sh first"; exit 1; }
 rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources" "$A/Contents/Helpers"
 # 画像を作る補助プログラム（作るときだけ動く）
@@ -10,6 +10,8 @@ cp build/media/lisorizon-media "$A/Contents/Helpers/"
 cp "$P/LisorizonApp" "$A/Contents/MacOS/lisorizon-MLX"
 # 端末のコマンド（設定の「CLI」から /usr/local/bin にリンクを置ける）
 cp "$P/lisorizon" "$A/Contents/MacOS/lisorizon"
+# 会話の学習をする補助プログラム（学習のときだけ動く。計算の部品を Resources から読むので MacOS に置く）
+cp "$P/lisorizon-train" "$A/Contents/MacOS/lisorizon-train"
 for b in "$P"/*.bundle; do cp -R "$b" "$A/Contents/Resources/"; done
 I=build/icon.iconset; rm -rf "$I"; mkdir -p "$I"
 for z in 16 32 128 256 512; do
@@ -44,4 +46,5 @@ cat > "$A/Contents/Info.plist" <<X
 X
 codesign --force --sign - "$A/Contents/Helpers/lisorizon-media"
 codesign --force --sign - "$A/Contents/MacOS/lisorizon"
+codesign --force --sign - "$A/Contents/MacOS/lisorizon-train"
 codesign --force --sign - "$A"

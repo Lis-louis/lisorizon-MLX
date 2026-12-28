@@ -22,7 +22,7 @@ struct MainView: View {
             Sidebar(state: state, showModels: $showModels, licenses: $licenses, renaming: $renaming, newTitle: $newTitle, editingProject: $editingProject, writing: $writing)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 340)
         } detail: {
-            if state.creating { CreateView(state: state) } else { chat }
+            switch state.page { case .create: CreateView(state: state); case .train: TrainView(state: state); case .chat: chat }
         }
         .tint(Look.accent)
         .sheet(isPresented: $showModels) { ModelsSheet(state: state) }
@@ -281,12 +281,17 @@ private struct Sidebar: View {
     @State private var protection = false
     @Environment(\.openSettings) private var openSettings
 
+    private func place(_ p: AppState.Page, _ title: String, _ icon: String) -> some View {
+        Button { state.page = p } label: { Label(title, systemImage: icon) }
+            .buttonStyle(.plain).foregroundStyle(state.page == p ? AnyShapeStyle(Look.accentText) : AnyShapeStyle(.primary))
+            .accessibilityAddTraits(state.page == p ? .isSelected : [])
+    }
+
     var body: some View {
-        List(selection: Binding(get: { state.creating ? nil : state.current.id }, set: { if let id = $0 { state.open(id) } })) {
+        List(selection: Binding(get: { state.page == .chat ? state.current.id : nil }, set: { if let id = $0 { state.open(id) } })) {
             Section {
-                Button { state.creating = true } label: { Label(L("画像をつくる", "Create Images"), systemImage: "photo.on.rectangle.angled") }
-                    .buttonStyle(.plain).foregroundStyle(state.creating ? AnyShapeStyle(Look.accentText) : AnyShapeStyle(.primary))
-                    .accessibilityAddTraits(state.creating ? .isSelected : [])
+                place(.create, L("画像・動画をつくる", "Create"), "photo.on.rectangle.angled")
+                place(.train, L("学習", "Training"), "graduationcap")
             }
             ForEach(state.config.projects) { p in
                 let rows = state.conversations.filter { $0.project == p.id }
@@ -635,13 +640,17 @@ struct ToolCard: View {
             }.buttonStyle(.plain)
             ForEach(use?.images ?? [], id: \.self) { path in
                 let url = URL(fileURLWithPath: path)
-                if FileManager.default.fileExists(atPath: path) {
+                if url.pathExtension == "mp4", FileManager.default.fileExists(atPath: path) {
+                    MoviePlayer(url: url).frame(maxWidth: 420, minHeight: 240, maxHeight: 420)
+                        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                        .accessibilityLabel(use?.summary ?? L("つくった動画", "Created video"))
+                } else if FileManager.default.fileExists(atPath: path) {
                     Thumbnail(url: url, side: 1024, fill: false).frame(maxWidth: 420, minHeight: 240, maxHeight: 420)
                         .clipShape(.rect(cornerRadius: 12, style: .continuous))
                         .contextMenu { ImageActions(url: url) }
                         .accessibilityLabel(use?.summary ?? L("つくった画像", "Created image"))
                 } else {
-                    Label(L("画像のファイルがありません", "The image file is gone"), systemImage: "photo").font(.caption).foregroundStyle(.secondary)
+                    Label(L("ファイルがありません", "The file is gone"), systemImage: "photo").font(.caption).foregroundStyle(.secondary)
                 }
             }
             if open {
@@ -786,16 +795,17 @@ struct ModelsSheet: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(m.name).lineLimit(1).truncationMode(.middle).help(m.name)
                 HStack(spacing: 6) {
-                    Text(String(format: "%.1f GB", m.kind == .image ? PoolPlanner.cost(m.gb) : m.gb))
+                    Text(String(format: "%.1f GB", m.kind.isMedia ? PoolPlanner.cost(m.gb) : m.gb))
                     if m.kind == .embedding { Text(L("埋め込み・API の /v1/embeddings", "Embedding · API /v1/embeddings")).help(L("文を意味の数の並びにするモデルです。会話には使わず、大きいモデルの隣に置けます。", "Turns text into vectors. Not used for chat; it can stay loaded next to a large model.")) }
                     if m.kind == .image { Text(L("画像をつくる・使う間だけ読み込む", "Creates images · loaded only while in use")) }
+                    if m.kind == .video { Text(L("動画をつくる・使う間だけ読み込む", "Creates videos · loaded only while in use")) }
                     if state.isLarge(m) { Text(L("大きいモデル・ほかと並べない", "Large · runs alone")).help(L("Mac のメモリの 40% 以上を使うので、読み込むときはほかのモデルを降ろします。", "Uses 40% or more of your Mac's memory, so other models are unloaded when it loads.")) }
                     if loading { Text(L("読み込み中…", "Loading…")) }
                     else if let s { Text(s.busy ? L("使用中", "In use") : L("読み込み済み", "Loaded")); if s.vision { Image(systemName: "photo").accessibilityLabel(L("画像も読む", "Reads images")) } }
                 }.font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if m.kind == .image { Button(L("つくる…", "Create…")) { state.creating = true; dismiss() }.disabled(!state.fits(m)) }
+            if m.kind.isMedia { Button(L("つくる…", "Create…")) { state.studio.mode = m.kind == .video ? .video : .image; state.page = .create; dismiss() }.disabled(!state.fits(m)) }
             else { controls(m, s, loading) }
         }
     }

@@ -5,13 +5,15 @@ import LisorizonEngine
 import ProtectionCore
 import ServerCore
 
-/// 作った画像 1 枚と、作ったときの頼み。画像の隣に同じ名前の .json で残す
+/// 作った画像か動画 1 つと、作ったときの頼み。画像の隣に同じ名前の .json で残す
 struct MadeImage: Codable, Identifiable, Sendable, Equatable {
     var file: String
     var prompt: String
     var model: String
     var width: Int, height: Int, seed: Int
     var date: Date
+    /// 動画の長さ（秒）。画像なら nil
+    var seconds: Int?
     var id: String { file }
     var url: URL { Studio.folder.appending(path: file) }
 }
@@ -26,8 +28,17 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
     }
     enum Stage: Equatable { case idle, waiting, preparing, drawing(Int, Int), finishing }
 
+    enum Mode: Hashable { case image, video }
+    enum Shape: String, CaseIterable, Identifiable {
+        case landscape = "832x480", portrait = "480x832", landscapeLarge = "1280x704", portraitLarge = "704x1280"
+        var id: String { rawValue }
+    }
+
     nonisolated static var folder: URL { Paths.home.appending(path: "media", directoryHint: .isDirectory) }
 
+    var mode = Mode.image
+    var shape = Shape.landscape
+    var seconds = VideoRequest.defaultSeconds
     var prompt = ""
     var size = Size.square
     var count = 1
@@ -48,6 +59,12 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
     var seedIsValid: Bool { seed.isEmpty || Int(seed).map { (0...Int(Int32.max)).contains($0) } == true }
     var canStart: Bool { !working && seedIsValid && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && prompt.count <= ImageRequest.maxPrompt }
 
+    /// 動画にかかる時間の目安（秒）。M6 で測った 1 ステップの時間から出す
+    var videoEstimate: Double {
+        let r = VideoRequest(prompt: "", size: shape.rawValue, seconds: seconds)
+        return VideoEstimate.seconds(width: r.width, height: r.height, frames: r.frames, steps: MediaCatalog.models(.video)[0].steps)
+    }
+
     func start() {
         guard canStart else { return }
         problem = nil
@@ -59,9 +76,18 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
             }
             data = d
         }
+        if mode == .video {
+            let r = VideoRequest(prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines), size: shape.rawValue, seconds: seconds, seed: Int(seed), source: data)
+            run { _ = try await self.makeVideo(r) }
+            return
+        }
         let r = ImageRequest(prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines), width: size.width, height: size.height, count: count, seed: Int(seed), source: data)
+        run { _ = try await self.make(r) }
+    }
+
+    private func run(_ work: @escaping @MainActor () async throws -> Void) {
         job = Task {
-            do { _ = try await make(r) }
+            do { try await work() }
             catch is CancellationError {}
             catch let e as APIError { problem = e.message }
             catch { problem = error.localizedDescription }
@@ -73,19 +99,33 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
 
     /// 作って保存する。保護・メモリの上限・順番待ちは会話と同じところ（ModelPool）で効く
     func make(_ r: ImageRequest) async throws -> [MadeImage] {
-        guard !working else { throw APIError(409, L("ほかの画像を作っています。", "Another image is being made.")) }
+        try await using(.image, r.model) { maker, name, pacer, tell in
+            let made = try await maker.make(r, into: Self.folder, name: name, pacer: pacer, priority: .high, progress: tell)
+            return made.map { MadeImage(file: $0.url.lastPathComponent, prompt: r.prompt, model: maker.name, width: r.width, height: r.height, seed: $0.seed, date: Date()) }
+        }
+    }
+
+    func makeVideo(_ r: VideoRequest) async throws -> [MadeImage] {
+        try await using(.video, r.model) { maker, name, pacer, tell in
+            let v = try await maker.makeVideo(r, into: Self.folder, name: name, pacer: pacer, priority: .high, progress: tell)
+            return [MadeImage(file: v.url.lastPathComponent, prompt: r.prompt, model: maker.name, width: r.width, height: r.height, seed: v.seed, date: Date(), seconds: r.seconds)]
+        }
+    }
+
+    private func using(_ kind: ModelKind, _ model: String?,
+                       _ work: @Sendable (ImageMaker, String, GovernorPacer, @escaping @Sendable (MediaEvent) -> Void) async throws -> [MadeImage]) async throws -> [MadeImage] {
+        guard !working else { throw APIError(409, L("ほかの画像か動画を作っています。", "Another image or video is being made.")) }
         stage = .waiting
         defer { stage = .idle }
-        let lease = try await pool.leaseImageMaker(r.model, autoLoad: true)
+        let lease = try await pool.leaseImageMaker(model, kind: kind, autoLoad: true)
         do {
             let governor = self.governor
             let name = Date().formatted(.verbatim("\(year: .defaultDigits)\(month: .twoDigits)\(day: .twoDigits)-\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased))\(minute: .twoDigits)\(second: .twoDigits)", timeZone: .current, calendar: Calendar(identifier: .gregorian)))
-            let made = try await lease.maker.make(r, into: Self.folder, name: name, pacer: GovernorPacer(governor), priority: .high) { [weak self] e in
+            let new = try await work(lease.maker, name, GovernorPacer(governor)) { [weak self] e in
                 guard case .progress(let s, let done, let total) = e else { return }
                 Task { @MainActor in self?.show(s, done, total) }
             }
             await pool.release(lease)
-            let new = made.map { MadeImage(file: $0.url.lastPathComponent, prompt: r.prompt, model: lease.maker.name, width: r.width, height: r.height, seed: $0.seed, date: Date()) }
             for i in new { try? JSONEncoder().encode(i).write(to: Self.note(i), options: .atomic) }
             items = new + items
             return new
@@ -121,7 +161,9 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
 
     func reuse(_ i: MadeImage) {
         prompt = i.prompt; seed = String(i.seed); count = 1
+        mode = i.seconds == nil ? .image : .video
         if let s = Size(rawValue: "\(i.width)x\(i.height)") { size = s }
+        if let n = i.seconds { seconds = n; if let s = Shape(rawValue: "\(i.width)x\(i.height)") { shape = s } }
     }
 }
 
@@ -141,6 +183,24 @@ struct GenerateImageTool: AgentTool {
         do {
             let made = try await studio.make(ImageRequest(prompt: p, width: size.width, height: size.height))
             return ToolOutput("The picture was made and is already shown to the user. You cannot see it, so do not describe details you are not sure of.", images: made.map(\.url.path))
+        } catch let e as APIError { throw ToolError(e.message) }
+    }
+}
+
+/// 会話の中で短い動画を作る道具
+struct GenerateVideoTool: AgentTool {
+    let studio: Studio
+    let spec = ToolSpec(name: "generate_video",
+                        description: "Make a short silent video clip from a text description and show it to the user in this chat. Use it only when the user asks for a video. It takes several minutes.",
+                        parameters: AppTools.schema(["prompt": ("string", "A detailed description of the clip, in English: subject, movement, place, light, style."),
+                                                     "shape": ("string", "landscape (default) or portrait.")], required: ["prompt"]),
+                        risk: .read)
+    func summary(_ a: JSON) -> String { L("動画をつくる", "Make a video") + "：\(a["prompt"]?.string ?? "")" }
+    func run(_ a: JSON, _ ctx: ToolContext) async throws -> ToolOutput {
+        guard let p = a["prompt"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty, p.count <= ImageRequest.maxPrompt else { throw ToolError("prompt is required.") }
+        do {
+            let made = try await studio.makeVideo(VideoRequest(prompt: p, size: a["shape"]?.string == "portrait" ? "480x832" : VideoRequest.defaultSize))
+            return ToolOutput("The video was made and is already shown to the user. You cannot see it, so do not describe details you are not sure of.", images: made.map(\.url.path))
         } catch let e as APIError { throw ToolError(e.message) }
     }
 }

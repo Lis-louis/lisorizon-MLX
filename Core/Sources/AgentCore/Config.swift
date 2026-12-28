@@ -42,8 +42,15 @@ public struct AppConfig: Codable, Sendable, Equatable {
     public var projects: [Project] = []
     /// 決まった時刻に AI に頼むこと
     public var schedules: [Schedule] = []
+    /// 会話で答えに使う資料
+    public var library = LibrarySettings()
 
     public init() {}
+
+    public struct LibrarySettings: Codable, Sendable, Equatable {
+        public var folders: [String] = []
+        public init() {}
+    }
 
     public struct General: Codable, Sendable, Equatable {
         /// 画面の言葉（auto なら Mac の言語に合わせる）
@@ -243,6 +250,7 @@ extension AppConfig {
         profiles = try c.decodeIfPresent([String: Profile].self, forKey: .profiles) ?? [:]
         projects = try c.decodeIfPresent([Project].self, forKey: .projects) ?? []
         schedules = try c.decodeIfPresent([Schedule].self, forKey: .schedules) ?? []
+        library = try c.decodeIfPresent(LibrarySettings.self, forKey: .library) ?? d.library
     }
 }
 extension AppConfig.General {

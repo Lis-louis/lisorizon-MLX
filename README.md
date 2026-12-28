@@ -28,7 +28,9 @@
 - **Undo and redo**: regenerate a reply, edit and resend a message, and put back files the AI changed with its tools.
 - **Projects, schedules and hooks**: group chats with their own instructions, files and model; ask the AI at a set time; run your own commands before or after a tool.
 - **MCP**: external tools over a command or an address (HTTP), with headers and environment variables.
-- **Create images**: make images from text, or change an image you have, entirely on your Mac. From its own screen, in a chat, or over the API.
+- **Create images and short videos**: make images from text, change an image you have, or make a short silent clip, entirely on your Mac. From its own screen, in a chat, or over the API.
+- **Answer from your documents**: choose folders, and the AI finds the matching passages and names the file they came from.
+- **Teach a style**: train a small add-on (LoRA) from example answers. The original model stays unchanged.
 - **Export and voice**: export a chat as Markdown; type with macOS Dictation.
 - **Conversation length that fits your memory**: the limit comes from your memory and the model, and grows for work. Near the limit, earlier messages are summarized.
 - **CLI**: use `lisorizon` in Terminal to chat, work, and manage models. It goes through the app's API, so protection still applies.
@@ -98,6 +100,8 @@ With a model that supports tool calling (Qwen3, gpt-oss, Gemma and others), the 
 | Clipboard | Read and copy | Asks |
 | Web | Search and read pages (off by default) | Turning it on counts as permission |
 | Create images | Makes a new image and shows it in the chat (only when an image model is installed) | Doesn't ask |
+| Create videos | Makes a short clip and shows it in the chat (only when a video model is installed) | Doesn't ask |
+| Search documents | Finds matching passages in the folders you chose in **Settings → Library** | Doesn't ask |
 | Remember | Save something about you for future chats | Always asks |
 | MCP | External tools you add in Settings | Asks unless the tool is marked read-only |
 
@@ -105,14 +109,34 @@ With a model that supports tool calling (Qwen3, gpt-oss, Gemma and others), the 
 - Choose what runs without asking: **Always ask (recommended)**, **Auto-edit files**, or **Full auto**. You can also change it per chat.
 - Each tool use is recorded in the chat, including the diff of any file change.
 
-### Creating images
+### Creating images and videos
 
-Click **Create Images** at the top of the sidebar. The first time, download the image model there ([FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B), 7 GB, Apache-2.0). An interrupted download continues where it left off.
+Click **Create** at the top of the sidebar. The first time, download the image model there ([FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B), 7 GB, Apache-2.0). An interrupted download continues where it left off.
 
 - Describe the image, choose a shape and how many, and click **Create** (⌘Return). Add a **Source Image** to have it changed as you describe.
 - The model uses memory only while it works. If memory is short, unused chat models are unloaded first and load again when you next chat.
 - Protection applies: the app checks the temperature after every drawing step and rests or pauses if needed.
 - Images are saved in `~/Library/Application Support/lisorizon-MLX/media`, with a metadata mark that they were made by AI. Nothing is sent outside your Mac.
+- For a video, choose **Video** at the top. The first time, download [FastWan2.2 5B](https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers) (7.9 GB). It makes silent clips of 1 to 5 seconds at 832×480 or 1280×704, from text or starting from an image. English descriptions work best.
+- Videos take time. On an M6 with 24 GB, expect about 1.5 minutes for a 2-second 832×480 clip and about 9 minutes for a 5-second 1280×704 clip, longer when your Mac is hot. The screen shows an estimate before you start. Chats wait while a video is being made.
+- If making something ever needs far more memory than expected, the app stops it at once to protect your Mac.
+
+### Answering from your documents
+
+In **Settings → Library**, add the folders to search. The first time, download the small embedding model shown there ([Qwen3 Embedding 0.6B](https://huggingface.co/mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ), 0.4 GB, Apache-2.0). Then ask in a chat as usual.
+
+- It reads text and Markdown, Word (.docx), RTF, CSV and PDFs that contain text. Only files that changed are read again.
+- The index stays on your Mac. It can still answer wrongly, so check the file it names for anything important.
+
+### Teaching a way of answering
+
+Click **Training** in the sidebar, add examples, choose a base model and click **Start Training**.
+
+- Examples are a JSONL file, one `{"prompt":"…","completion":"…"}` per line, or chats you pick yourself. You need at least 10; 50 or more work best.
+- Training is for tone and format. To answer from facts, use **Settings → Library** instead.
+- The app sets aside some examples to check progress, stops when the result gets worse, and keeps the best point. If it is interrupted, you can continue later.
+- Compare answers before and after, then click **Use**. The result appears in your models as `model+name`. A model that also reads images reads text only when used this way.
+- Examples and results never leave your Mac. The trained model may repeat what is in the examples, so leave out personal information.
 
 ### Work mode
 
@@ -221,6 +245,10 @@ http://127.0.0.1:8081/v1
 | `POST /v1/chat/completions` | Chat, with `stream`, `tools` and images |
 | `POST /v1/embeddings` | Turns text into vectors with an embedding model (OpenAI format; `input` is a string or up to 256 strings) |
 | `POST /v1/images/generations` | Makes images with an image model (OpenAI format; returns base64 PNG) |
+| `POST /v1/videos` | Starts making a video and returns at once (OpenAI format) |
+| `GET /v1/videos`, `GET /v1/videos/{id}` | Your app's videos, and the status of one |
+| `GET /v1/videos/{id}/content` | The finished video (MP4) |
+| `DELETE /v1/videos/{id}` | Stops or deletes a video |
 | `GET /api/v1/status` | Protection state, each model's state, and how many requests are waiting |
 | `POST /api/v1/models/load` | Loads a model (`{"model": "name"}`) |
 | `POST /api/v1/models/unload` | Unloads a model (all models if `model` is left out) |
@@ -247,10 +275,12 @@ curl http://127.0.0.1:8081/v1/chat/completions \
 - **Embeddings**: download an embedding model (for example `mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ`) and call `POST /v1/embeddings`.
   A model counts as an embedding model when its folder has sentence-transformers files (`modules.json`, `1_Pooling`), when `config.json` lists only `…Model` architectures, or when its folder name contains `embed`.
   Embedding models are small, so they stay loaded next to a large model instead of replacing it. Vectors are normalized to length 1.
-  `dimensions` shortens them (and normalizes again), and `encoding_format: "base64"` returns little-endian float32. The status shows `kind` (`chat`, `embedding` or `image`) for each model.
+  `dimensions` shortens them (and normalizes again), and `encoding_format: "base64"` returns little-endian float32. The status shows `kind` (`chat`, `embedding`, `image` or `video`) for each model.
 - **Creating images**: `prompt`, `size` (`"1024x1024"`; each side 256 to 1536 in steps of 16, up to 1,048,576 pixels in total), `n` (1 to 4), and `model` if you want to name it.
   Two additions to the OpenAI format: `seed` (the same seed makes the same image) and `image` (a data URL to change). Only `b64_json` and PNG are supported. The app needs permission to load models. Images made over the API are not kept on this Mac.
   To get the model over the API, pull `FLUX.2-klein-4B`.
+- **Creating videos**: `prompt`, `seconds` (1 to 5), `size` (`832x480`, `480x832`, `1280x704` or `704x1280`), `seed`, `model`, and `input_reference` (a `data:` URL of a PNG or JPEG to start from). Poll `GET /v1/videos/{id}` until `status` is `completed` (or `failed`), then get `/content`.
+  An app sees only its own videos, can have up to 4 waiting, and finished videos are deleted after 1 hour. To get the model over the API, pull `FastWan2.2-TI2V-5B`.
 
 ### Per-app keys
 

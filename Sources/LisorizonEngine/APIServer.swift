@@ -47,6 +47,7 @@ public final class APIServer: @unchecked Sendable {
     private static let maxBody = 32 * 1024 * 1024
     /// 同時に受ける頼みの数（アプリごと・全体）
     private let admission = Admission(perCaller: 4, total: 16)
+    private let videos = VideoJobs()
 
     public init(port: UInt16, context: ServerContext) { self.port = port; self.context = context }
 
@@ -75,6 +76,7 @@ public final class APIServer: @unchecked Sendable {
             listener?.cancel(); listener = nil
             for s in sessions.values { s.task?.cancel(); s.connection.cancel() }
         }
+        Task { [videos] in await videos.removeAll() }
     }
 
     private func accept(_ c: NWConnection) {
@@ -180,6 +182,45 @@ public final class APIServer: @unchecked Sendable {
                     await s.reply(200, OpenAIJSON.images(try made.map { try Data(contentsOf: $0.url) }, created: Int(Date().timeIntervalSince1970)))
                 } catch { await pool.release(lease); throw error }
                 await pool.release(lease)
+            case ("POST", "/v1/videos"):
+                let req = try VideoRequest(json: r.body)
+                let autoLoad = caller.autoLoad ?? access.autoLoad
+                guard let model = await pool.models.first(where: { req.model == nil ? $0.kind == .video && caller.may(use: $0.name) : $0.name == req.model }) else {
+                    throw APIError(404, req.model.map { "model '\($0)' was not found" } ?? "no video model is on this Mac")
+                }
+                guard caller.may(use: model.name) else { throw APIError(403, "this API key cannot use the model '\(model.name)'") }
+                guard model.kind == .video else { throw APIError(400, "the model '\(model.name)' does not make videos") }
+                guard autoLoad else { throw APIError(403, "loading models on request is turned off, so videos cannot be made") }
+                let priority = caller.priority, owner = caller.owner, named = caller.name != nil, context = context
+                let job = try await videos.start(req, model: model.name, owner: owner) { [weak self] req, folder, tell in
+                    guard let self else { throw CancellationError() }
+                    try await self.waitWhilePaused()
+                    let lease = try await pool.leaseImageMaker(model.name, kind: .video, autoLoad: true, fromApp: true, owner: named ? owner : nil)
+                    do {
+                        let made = try await lease.maker.makeVideo(req, into: folder, name: "video", pacer: context.pacer(), priority: priority, owner: owner) { e in
+                            if case .progress("sampling", let done, let total) = e, total > 0 { tell(done * 100 / total) }
+                        }
+                        await pool.release(lease)
+                        return made.url
+                    } catch { await pool.release(lease); throw error }
+                }
+                await s.reply(200, job.json(keep: VideoJobs.keepSeconds))
+            case ("GET", "/v1/videos"):
+                let list = await videos.list(owner: caller.owner).compactMap { try? JSONSerialization.jsonObject(with: $0.json(keep: VideoJobs.keepSeconds)) }
+                await s.reply(200, OpenAIJSON.data(["object": "list", "data": list]))
+            case (let method, let path) where path.hasPrefix("/v1/videos/"):
+                let parts = path.dropFirst("/v1/videos/".count).split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                switch (method, parts.count) {
+                case ("GET", 1): await s.reply(200, try await videos.get(parts[0], owner: caller.owner).json(keep: VideoJobs.keepSeconds))
+                case ("DELETE", 1):
+                    try await videos.remove(parts[0], owner: caller.owner)
+                    await s.reply(200, OpenAIJSON.data(["id": parts[0], "object": "video.deleted", "deleted": true]))
+                case ("GET", 2) where parts[1] == "content":
+                    let job = try await videos.get(parts[0], owner: caller.owner)
+                    guard job.status == .completed, let file = job.file, let data = try? Data(contentsOf: file) else { throw APIError(409, "the video is not ready (\(job.status.rawValue))") }
+                    await s.reply(200, data, type: "video/mp4")
+                default: throw APIError(404, "not found")
+                }
             case ("GET", "/api/v1/status"):
                 await s.reply(200, OpenAIJSON.data(await status().any as? [String: Any] ?? [:]))
             case ("POST", "/api/v1/models/load"):
@@ -223,7 +264,7 @@ public final class APIServer: @unchecked Sendable {
         var models: [JSON] = []
         for m in await pool.models {
             let l = loaded.first { $0.name == m.name }
-            models.append(.object(["id": .string(m.name), "kind": .string(m.kind.rawValue), "size_gb": .double(((m.kind == .image ? PoolPlanner.cost(m.gb) : m.gb) * 10).rounded() / 10), "fits": .bool(await pool.fits(m)),
+            models.append(.object(["id": .string(m.name), "kind": .string(m.kind.rawValue), "size_gb": .double(((m.kind.isMedia ? PoolPlanner.cost(m.gb) : m.gb) * 10).rounded() / 10), "fits": .bool(await pool.fits(m)),
                                    "state": .string(l == nil ? "not_loaded" : l!.loading ? "loading" : l!.busy ? "busy" : "loaded"),
                                    "vision": .bool(l?.vision ?? false),
                                    "context": .object(["chat": .int(await pool.contextLimit(m.name, task: .chat)),
@@ -349,11 +390,11 @@ private final class Session: @unchecked Sendable {
         connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .idempotent)
         DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [connection] in connection.cancel() }
     }
-    func reply(_ status: Int, _ body: Data, retryAfter: Int? = nil) async {
-        let names = [200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 411: "Length Required", 413: "Content Too Large",
+    func reply(_ status: Int, _ body: Data, type: String = "application/json", retryAfter: Int? = nil) async {
+        let names = [200: "OK", 400: "Bad Request", 403: "Forbidden", 404: "Not Found", 409: "Conflict", 411: "Length Required", 413: "Content Too Large",
                      401: "Unauthorized", 429: "Too Many Requests", 431: "Request Header Fields Too Large", 500: "Internal Server Error", 503: "Service Unavailable"]
         let retry = retryAfter.map { "Retry-After: \($0)\r\n" } ?? ""
-        let head = "HTTP/1.1 \(status) \(names[status] ?? "Error")\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\n\(retry)Connection: close\r\n\r\n"
+        let head = "HTTP/1.1 \(status) \(names[status] ?? "Error")\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\n\(retry)Connection: close\r\n\r\n"
         do { try await send(Data(head.utf8) + body); finish() } catch { connection.cancel() }
     }
 }

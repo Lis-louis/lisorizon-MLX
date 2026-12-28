@@ -1,4 +1,4 @@
-// 画像を作る補助プログラム。1 回の仕事ごとに起動し、終わったら閉じる（メモリが確実に戻る）。
+// 画像と動画を作る補助プログラム。1 回の仕事ごとに起動し、終わったら閉じる（メモリが確実に戻る）。
 //
 // 標準入力：1 行目に仕事の JSON。その後は、wait への返事の "go"（次のステップへ）を 1 行ずつ。
 // 標準出力：知らせを 1 行ずつの JSON で書く（progress・wait・saved・done・error）。
@@ -134,16 +134,66 @@ sd_tensor_t* loadImage(const std::filesystem::path& path) {
     return t;
 }
 
+// 動画は、コマを順に並べた RGB のまま書き出す。MP4 にするのは親（OS の部品を使う）
+void saveFrames(const std::filesystem::path& path, const sd_tensor_t* t, int fps, int64_t seed) {
+    if (!t || sd_tensor_rank(t) != 4 || sd_tensor_type(t) != SD_TENSOR_U8 || sd_tensor_dim(t, 0) != 3) throw Failure{"unexpected video format"};
+    const int64_t w = sd_tensor_dim(t, 1), h = sd_tensor_dim(t, 2), n = sd_tensor_dim(t, 3);
+    std::ofstream out(path, std::ios::binary);
+    out.write(static_cast<const char*>(sd_tensor_data(t)), static_cast<std::streamsize>(w * h * n * 3));
+    out.close();
+    if (!out) throw Failure{"could not save the video"};
+    say({{"event", "saved"}, {"path", path.u8string()}, {"seed", seed}, {"width", w}, {"height", h}, {"frames", n}, {"fps", fps}});
+}
+
+void makeVideo(sd_ctx_t* ctx, const json& job) {
+    const int64_t seed  = job.at("seed").get<int64_t>();
+    const int fps       = job.at("fps").get<int>();
+    sd_vid_gen_opt_t* o = sd_vid_gen_opt_create();
+    check(sd_opt_set_string(o, "prompt", job.at("prompt").get<std::string>().c_str()), "prompt");
+    check(sd_opt_set_string(o, "negative_prompt", job.value("negative", std::string()).c_str()), "negative_prompt");
+    check(sd_opt_set_int(o, "width", job.at("width").get<int>()), "width");
+    check(sd_opt_set_int(o, "height", job.at("height").get<int>()), "height");
+    check(sd_opt_set_int(o, "video_frames", job.at("frames").get<int>()), "frames");
+    check(sd_opt_set_int(o, "fps", fps), "fps");
+    check(sd_opt_set_int(o, "seed", seed), "seed");
+    check(sd_opt_set_int(o, "sample.steps", job.at("steps").get<int>()), "steps");
+    check(sd_opt_set_string(o, "sample.method", job.value("method", std::string("euler")).c_str()), "method");
+    // 少ない回数で作るように学んだモデルは、決まった刻みを使う
+    if (const auto sigmas = job.value("sigmas", std::vector<float>()); !sigmas.empty()) check(sd_opt_set_floats(o, "sample.sigmas", sigmas.data(), sigmas.size()), "sigmas");
+    // 元の画像から始める動画
+    if (job.contains("source")) {
+        sd_tensor_t* t = loadImage(utf8(job["source"].get<std::string>()));
+        check(sd_opt_set_tensor(o, "init_image", t), "source");
+        sd_tensor_free(t);
+    }
+    if (job.contains("flow_shift")) check(sd_opt_set_float(o, "sample.flow_shift", job["flow_shift"].get<double>()), "flow_shift");
+    check(sd_opt_set_float(o, "sample.guidance.txt_cfg", job.at("cfg").get<double>()), "cfg");
+    // 仕上げを小さく分ける。分けないと、832x480・33 コマで 24 GB 使った
+    if (const int tile = job.value("tile", 256); tile > 0) {
+        check(sd_opt_set_bool(o, "vae_tiling.enabled", true), "tiling");
+        check(sd_opt_set_int(o, "vae_tiling.tile_size_w", tile), "tiling");
+        check(sd_opt_set_int(o, "vae_tiling.tile_size_h", tile), "tiling");
+        check(sd_opt_set_bool(o, "vae_tiling.temporal_tiling", job.value("temporal", true)), "tiling");
+    }
+    sd_result_t* result = nullptr;
+    check(sd_generate_video(ctx, o, &result), "could not make the video");
+    const sd_video_t* video = sd_result_get_video(result);
+    if (!video) throw Failure{"no video was made"};
+    saveFrames(utf8(job.at("folder").get<std::string>()) / utf8(job.at("name").get<std::string>() + ".rgb"), video->data, fps, seed);
+}
+
 void run(const json& job) {
     sd_ctx_opt_t* model = sd_ctx_opt_create();
     for (const auto& [key, path] : job.at("model").items()) check(sd_opt_set_string(model, key.c_str(), path.get<std::string>().c_str()), key);
-    check(sd_opt_set_bool(model, "diffusion_flash_attn", true), "diffusion_flash_attn");
+    check(sd_opt_set_bool(model, "diffusion_flash_attn", job.value("flash", true)), "diffusion_flash_attn");
     // 使い終わった部品（文を読む部品など）をすぐ降ろし、最大のメモリを小さくする
     check(sd_opt_set_bool(model, "run_once", true), "run_once");
     sd_ctx_t* ctx = nullptr;
     check(sd_ctx_create(model, &ctx), "could not prepare the model");
     sd_opt_free(model);
     check(sd_ctx_set_progress_callback(ctx, onProgress, nullptr, nullptr), "progress");
+
+    if (job.contains("frames")) return makeVideo(ctx, job);
 
     const int count    = job.value("count", 1);
     const int64_t seed = job.at("seed").get<int64_t>();

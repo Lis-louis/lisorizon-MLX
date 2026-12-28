@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// 画像を作る頼み（POST /v1/images/generations。OpenAI と同じ形に、seed と image を足したもの）
@@ -67,6 +68,10 @@ public enum MediaEvent: Sendable, Equatable {
     /// 1 ステップ終わって待っている。「go」を送るまで進まない（この間に Mac を休ませる）
     case wait
     case saved(path: String, seed: Int)
+    /// 学習：この回までの外れ具合。check は、学習に使っていない例でのもの
+    case metric(step: Int, loss: Double, check: Double?)
+    /// 学習の前と後の答え
+    case sample(question: String, before: String, after: String)
     case done
     case failed(String)
 
@@ -79,6 +84,11 @@ public enum MediaEvent: Sendable, Equatable {
         case "saved":
             guard let path = j["path"]?.string else { return nil }
             self = .saved(path: path, seed: int("seed"))
+        case "metric":
+            func number(_ k: String) -> Double? { switch j[k] { case .double(let d)?: d; case .int(let n)?: Double(n); default: nil } }
+            guard let l = number("loss") else { return nil }
+            self = .metric(step: int("step"), loss: l, check: number("check"))
+        case "sample": self = .sample(question: j["question"]?.string ?? "", before: j["before"]?.string ?? "", after: j["after"]?.string ?? "")
         case "done": self = .done
         case "error": self = .failed(j["message"]?.string ?? "unknown error")
         default: return nil
@@ -94,7 +104,16 @@ extension OpenAIJSON {
 
 /// 補助プログラムに渡す 1 回の仕事
 public struct MediaJob: Sendable, Equatable {
+    /// 動画だけの設定
+    public struct Video: Sendable, Equatable {
+        public var frames: Int, fps: Int
+        /// 決まった回数で作るように学んだモデルの、計算のしかたと刻み
+        public var method: String, sigmas: [Double]
+        public init(frames: Int, fps: Int, method: String, sigmas: [Double]) { self.frames = frames; self.fps = fps; self.method = method; self.sigmas = sigmas }
+    }
     public var request: ImageRequest
+    /// nil なら画像を作る
+    public var video: Video?
     /// モデルの部品（stable-diffusion.cpp の設定の名前 → ファイル）
     public var model: [String: String]
     public var steps: Int
@@ -106,8 +125,8 @@ public struct MediaJob: Sendable, Equatable {
     /// 元の画像のファイル
     public var source: URL?
 
-    public init(request: ImageRequest, model: [String: String], steps: Int, cfg: Double, seed: Int, folder: URL, name: String, source: URL? = nil) {
-        self.request = request; self.model = model; self.steps = steps; self.cfg = cfg; self.seed = seed
+    public init(request: ImageRequest, model: [String: String], steps: Int, cfg: Double, seed: Int, folder: URL, name: String, source: URL? = nil, video: Video? = nil) {
+        self.video = video; self.request = request; self.model = model; self.steps = steps; self.cfg = cfg; self.seed = seed
         self.folder = folder; self.name = name; self.source = source
     }
 
@@ -117,6 +136,9 @@ public struct MediaJob: Sendable, Equatable {
             "width": .int(request.width), "height": .int(request.height), "count": .int(request.count),
             "steps": .int(steps), "cfg": .double(cfg), "seed": .int(seed), "folder": .string(folder.path), "name": .string(name),
         ]
+        if let video {
+            o["frames"] = .int(video.frames); o["fps"] = .int(video.fps); o["method"] = .string(video.method); o["sigmas"] = .array(video.sigmas.map { .double($0) })
+        }
         if let source { o["source"] = .string(source.path) }
         return JSON.object(o).text
     }
@@ -135,7 +157,7 @@ public final class MediaRunner: @unchecked Sendable {
     private let process = Process()
     private let input = Pipe(), output = Pipe(), errors = Pipe()
     private let lock = NSLock()
-    private var cancelled = false, stalled = false
+    private var cancelled = false, stalled = false, tooBig = false
     private var heard = ProcessInfo.processInfo.systemUptime
 
     private init(_ helper: URL) {
@@ -145,14 +167,22 @@ public final class MediaRunner: @unchecked Sendable {
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
     }
 
+    /// - limitGB: 補助プログラムのメモリがこれを超えたら、すぐに終わらせる。1 回の計算の途中でも効く（休みはステップの境目でしか入れられないため）
     /// - rest: 1 ステップ働いた秒数を受け取り、Mac を休ませてから戻る（保護で止まっている間は戻らない）
-    public static func run(helper: URL, job: MediaJob, stall: Double = stallSeconds,
+    public static func run(helper: URL, job: MediaJob, stall: Double = stallSeconds, limitGB: Double = .infinity,
+                           rest: @escaping @Sendable (Double, () -> Bool) -> Void,
+                           progress: @escaping @Sendable (MediaEvent) -> Void = { _ in }) async throws -> [Made] {
+        try await run(helper: helper, line: job.line, what: job.video == nil ? "make the image" : "make the video", stall: stall, limitGB: limitGB, rest: rest, progress: progress)
+    }
+
+    /// line：仕事の JSON（1 行）
+    public static func run(helper: URL, line: String, what: String, stall: Double = stallSeconds, limitGB: Double = .infinity,
                            rest: @escaping @Sendable (Double, () -> Bool) -> Void,
                            progress: @escaping @Sendable (MediaEvent) -> Void = { _ in }) async throws -> [Made] {
         let r = MediaRunner(helper)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { c in
-                Thread.detachNewThread { c.resume(with: Result { try r.work(job, stall: stall, rest: rest, progress: progress) }) }
+                Thread.detachNewThread { c.resume(with: Result { try r.work(line, what, stall: stall, limitGB: limitGB, rest: rest, progress: progress) }) }
             }
         } onCancel: { r.stop() }
     }
@@ -165,7 +195,7 @@ public final class MediaRunner: @unchecked Sendable {
         }
     }
 
-    private func work(_ job: MediaJob, stall: Double, rest: (Double, () -> Bool) -> Void, progress: (MediaEvent) -> Void) throws -> [Made] {
+    private func work(_ job: String, _ what: String, stall: Double, limitGB: Double, rest: (Double, () -> Bool) -> Void, progress: (MediaEvent) -> Void) throws -> [Made] {
         // エラーの出力は読み捨てる（詰まらないように）。最後の部分だけ、失敗の説明に使う
         let tail = Tail()
         errors.fileHandleForReading.readabilityHandler = { h in
@@ -185,10 +215,20 @@ public final class MediaRunner: @unchecked Sendable {
             }
         }
         watch.resume()
-        defer { watch.cancel() }
+        let memory = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+        memory.schedule(deadline: .now() + 0.3, repeating: 0.3)
+        memory.setEventHandler { [self] in
+            lock.withLock {
+                // すぐに終わらせる（SIGTERM では、計算中の GPU の仕事が終わるまでメモリが戻らないことがある）
+                guard process.isRunning, Self.footprintGB(process.processIdentifier) > limitGB else { return }
+                tooBig = true; kill(process.processIdentifier, SIGKILL)
+            }
+        }
+        memory.resume()
+        defer { watch.cancel(); memory.cancel() }
 
         var made: [Made] = [], finished = false, failure: String?
-        try? input.fileHandleForWriting.write(contentsOf: Data((job.line + "\n").utf8))
+        try? input.fileHandleForWriting.write(contentsOf: Data((job + "\n").utf8))
         var buffer = Data(), working = ProcessInfo.processInfo.systemUptime
         while true {
             let chunk = output.fileHandleForReading.availableData
@@ -214,18 +254,26 @@ public final class MediaRunner: @unchecked Sendable {
                     // 後始末で止まっても待ち続けないように、少し待って終わらせる（画像はもう保存されている）
                     DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [process] in if process.isRunning { process.terminate() } }
                 case .failed(let why): failure = why
-                case .progress: break
+                case .progress, .metric, .sample: break
                 }
             }
         }
         process.waitUntilExit()
-        let (cancelled, stalled) = lock.withLock { (self.cancelled, self.stalled) }
+        let (cancelled, stalled, tooBig) = lock.withLock { (self.cancelled, self.stalled, self.tooBig) }
         if finished, !cancelled { return made }
         // 途中で終わったときは、できていた分も残さない（頼んだ側に渡らないファイルになるため）
         for m in made { try? FileManager.default.removeItem(at: m.url) }
         if cancelled { throw CancellationError() }
+        if tooBig { throw APIError(500, "stopped to protect this Mac: it needed more memory than expected", code: APIError.memoryLow) }
         if stalled { throw APIError(500, "the image helper stopped responding") }
-        throw APIError(500, "could not make the image: \(failure ?? tail.lastLine ?? "the helper stopped (code \(process.terminationStatus))")")
+        throw APIError(500, "could not \(what): \(failure ?? tail.lastLine ?? "the helper stopped (code \(process.terminationStatus))")")
+    }
+
+    /// プログラムが使っているメモリ（GB。GPU の分も入る）。読めなければ 0
+    static func footprintGB(_ pid: pid_t) -> Double {
+        var i = rusage_info_v4()
+        let r = withUnsafeMutablePointer(to: &i) { $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) } }
+        return r == 0 ? Double(i.ri_phys_footprint) / 1e9 : 0
     }
 
     private final class Tail: @unchecked Sendable {

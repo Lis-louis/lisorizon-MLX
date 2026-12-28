@@ -8,8 +8,10 @@ public struct ModelInfo: Sendable, Hashable, Identifiable {
     public var gb: Double
     /// 会話・埋め込み・画像のどのモデルか
     public var kind: ModelKind
-    public var id: String { url.path }
-    public init(name: String, url: URL, gb: Double, kind: ModelKind = .chat) { self.name = name; self.url = url; self.gb = gb; self.kind = kind }
+    public var id: String { adapter?.path ?? url.path }
+    /// 学習した追加分（LoRA）のフォルダ。元のモデル（url）に重ねて使う
+    public var adapter: URL?
+    public init(name: String, url: URL, gb: Double, kind: ModelKind = .chat, adapter: URL? = nil) { self.adapter = adapter; self.name = name; self.url = url; self.gb = gb; self.kind = kind }
 }
 
 /// 読み込んでいるモデルの様子（画面と API に見せる）
@@ -76,6 +78,7 @@ public actor ModelPool {
         var engine: Engine?
         var embedder: Embedder?
         var maker: ImageMaker?
+        var trainer: TrainingRunner?
         var leases: Set<UUID> = []
         var lastUsed: Double
         /// 最後に使った時刻（起動してからの秒）
@@ -83,8 +86,8 @@ public actor ModelPool {
         /// 最後に使ったアプリ（API の頼みの owner。アプリの画面なら nil）
         var owner: String?
         /// 読み込み終わったか
-        var ready: Bool { engine != nil || embedder != nil || maker != nil }
-        var busy: Bool { !leases.isEmpty || engine?.busy == true || embedder?.busy == true || maker?.busy == true || !ready }
+        var ready: Bool { engine != nil || embedder != nil || maker != nil || trainer != nil }
+        var busy: Bool { !leases.isEmpty || engine?.busy == true || embedder?.busy == true || maker?.busy == true || trainer?.busy == true || !ready }
     }
 
     public let gate = PriorityGate()
@@ -158,7 +161,8 @@ public actor ModelPool {
             switch catalog.first(where: { $0.name == want })?.kind {
             case .embedding: throw APIError(400, "the model '\(want)' is an embedding model; use /v1/embeddings")
             case .image: throw APIError(400, "the model '\(want)' makes images; use /v1/images/generations")
-            case .chat, nil: break
+            case .video: throw APIError(400, "the model '\(want)' makes videos; use /v1/videos")
+            case .training, .chat, nil: break
             }
             if var slot = slots[want], let engine = slot.engine {
                 let ticket = UUID()
@@ -211,12 +215,12 @@ public actor ModelPool {
         }
     }
 
-    /// 画像を作るモデルを借りる。name が nil なら、この Mac にある画像のモデルの最初の 1 つ。
+    /// 画像か動画（kind）を作るモデルを借りる。name が nil なら、この Mac にあるその種類のモデルの最初の 1 つ。
     /// メモリは作っている間だけ使うので、いつも使うときに場所を空け、返したらすぐ手放す
-    public func leaseImageMaker(_ name: String?, autoLoad: Bool, fromApp: Bool = false, owner: String? = nil) async throws -> ImageLease {
-        guard let want = name ?? catalog.first(where: { $0.kind == .image })?.name else { throw APIError(404, "no image model is on this Mac") }
-        if let info = catalog.first(where: { $0.name == want }), info.kind != .image { throw APIError(400, "the model '\(want)' does not make images") }
-        guard autoLoad else { throw APIError(403, "loading models on request is turned off, so images cannot be made") }
+    public func leaseImageMaker(_ name: String?, kind: ModelKind = .image, autoLoad: Bool, fromApp: Bool = false, owner: String? = nil) async throws -> ImageLease {
+        guard let want = name ?? catalog.first(where: { $0.kind == kind })?.name else { throw APIError(404, "no \(kind.rawValue) model is on this Mac") }
+        if let info = catalog.first(where: { $0.name == want }), info.kind != kind { throw APIError(400, "the model '\(want)' does not make \(kind.rawValue)s") }
+        guard autoLoad else { throw APIError(403, "loading models on request is turned off, so \(kind.rawValue)s cannot be made") }
         while true {
             try Task.checkCancellation()
             if var slot = slots[want], let maker = slot.maker {
@@ -233,6 +237,22 @@ public actor ModelPool {
         release(ticket: lease.ticket)
         if let slot = slots[lease.maker.name], slot.maker === lease.maker, slot.leases.isEmpty { slots[lease.maker.name] = nil }
     }
+
+    /// 学習のための場所を取る。needGB：学習中に使う最大のメモリの見込み。大きければ、ほかのモデルは先に降ろす
+    public func leaseTraining(_ base: String, needGB: Double) async throws -> TrainingLease {
+        guard let info = catalog.first(where: { $0.name == base }), info.kind == .chat, info.adapter == nil else { throw APIError(404, "model '\(base)' was not found") }
+        let name = "training:" + base
+        guard slots[name] == nil else { throw APIError(409, "another training is running") }
+        temporary = ModelInfo(name: name, url: info.url, gb: PoolPlanner.size(measuredGB: needGB), kind: .training)
+        defer { temporary = nil }
+        try await loadInTurn(name, fromApp: false, owner: nil)
+        guard var slot = slots[name], let runner = slot.trainer else { throw APIError(503, "the training could not start", code: APIError.memoryLow) }
+        let ticket = UUID()
+        slot.leases.insert(ticket); slots[name] = slot
+        return TrainingLease(runner: runner, ticket: ticket, slot: name)
+    }
+    private var temporary: ModelInfo?
+    public func release(_ lease: TrainingLease) { if slots[lease.slot]?.trainer === lease.runner { slots[lease.slot] = nil } }
 
     public func release(_ lease: EmbedLease) { release(ticket: lease.ticket) }
 
@@ -253,8 +273,8 @@ public actor ModelPool {
     }
 
     private func load(_ name: String, fromApp: Bool, owner: String?, forImage: Bool) async throws {
-        if !forImage, catalog.first(where: { $0.name == name })?.kind == .image {
-            throw APIError(400, "the model '\(name)' is loaded only while it makes an image")
+        if !forImage, catalog.first(where: { $0.name == name })?.kind.isMedia == true {
+            throw APIError(400, "the model '\(name)' is loaded only while it is making something")
         }
         let began = now
         do { try await loadInTurn(name, fromApp: fromApp, owner: owner) }
@@ -266,7 +286,7 @@ public actor ModelPool {
     }
 
     private func loadInTurn(_ name: String, fromApp: Bool, owner: String?) async throws {
-        guard let info = catalog.first(where: { $0.name == name }) else { throw APIError(404, "model '\(name)' was not found") }
+        guard let info = catalog.first(where: { $0.name == name }) ?? temporary.flatMap({ $0.name == name ? $0 : nil }) else { throw APIError(404, "model '\(name)' was not found") }
         let started = now
         let ticket = UUID()
         queue.append(QueuedLoad(id: ticket, model: name, reason: .queued, since: started))
@@ -335,7 +355,7 @@ public actor ModelPool {
                 let need = PoolPlanner.cost(info.gb) + PoolPlanner.reserveGB + (fromApp ? margin.extraGB(for: info.gb, now: now) : 0)
                 if var free = policy.available(), need > free + freed {
                     // 画像は作る間だけの場所なので、使っていないモデルを降ろして空ける（会話のモデルは、次に使うとき読み込み直す）
-                    if info.kind == .image {
+                    if info.kind.isMedia || info.kind == .training {
                         let room = PoolPlanner.makeRoom(shortGB: need - free - freed, loaded: entries.filter { !evict.contains($0.name) }, keepRecentSeconds: fromApp ? policy.appKeepSeconds : 0)
                         if !room.isEmpty {
                             for e in room { await unload(e, reason: .replaced, detail: "for=\(name)") }
@@ -364,10 +384,12 @@ public actor ModelPool {
                         let embedder = try await Embedder(name: name, directory: info.url, gate: gate)
                         if let why = policy.blocker() { await embedder.close(); slots[name] = nil; Engine.releaseMemory(); throw APIError(503, why, code: APIError.memoryLow, retryAfter: 60) }
                         slots[name]?.embedder = embedder
-                    } else if info.kind == .image {
+                    } else if info.kind == .training {
+                        slots[name]?.trainer = TrainingRunner(gate: gate)
+                    } else if info.kind.isMedia {
                         slots[name]?.maker = try ImageMaker(name: name, directory: info.url, gate: gate)
                     } else {
-                        let engine = try await Engine(name: name, directory: info.url, vision: policy.vision(name), gate: gate)
+                        let engine = try await Engine(name: name, directory: info.url, vision: policy.vision(name), adapter: info.adapter, gate: gate)
                         // 読み込んでいる間に危なくなったら使わない
                         if let why = policy.blocker() { await engine.close(); slots[name] = nil; Engine.releaseMemory(); throw APIError(503, why, code: APIError.memoryLow, retryAfter: 60) }
                         slots[name]?.engine = engine
@@ -428,6 +450,7 @@ public actor ModelPool {
         await slot.engine?.close()
         await slot.embedder?.close()
         await slot.maker?.close()
+        await slot.trainer?.close()
         Engine.releaseMemory()
         return true
     }

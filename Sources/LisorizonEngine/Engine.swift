@@ -83,13 +83,14 @@ public final class Engine: Sendable {
 
     /// - Parameters:
     ///   - vision: 画像を読める形で読み込む（nil ならモデルの設定から決める）
+    ///   - adapter: 学習した追加分（LoRA）のフォルダ。元のモデルに重ねて使う（文だけの形で読み込む）
     ///   - gate: 生成の順番待ち。複数のモデルで同じものを渡す
-    public init(name: String, directory: URL, vision: Bool? = nil, gate: PriorityGate = PriorityGate()) async throws {
+    public init(name: String, directory: URL, vision: Bool? = nil, adapter: URL? = nil, gate: PriorityGate = PriorityGate()) async throws {
         _ = conventionsRegistered
         self.name = name
         self.turn = gate
         self.shape = ModelShape(directory: directory)
-        let wantVision = vision ?? Self.looksVisual(directory)
+        let wantVision = adapter == nil && (vision ?? Self.looksVisual(directory))
         var loaded: (ModelContainer, Bool)?
         if wantVision {
             do { loaded = (try await VLMModelFactory.shared.loadContainer(from: directory, using: LocalTokenizerLoader()), true) }
@@ -98,6 +99,10 @@ public final class Engine: Sendable {
         if loaded == nil { loaded = (try await LLMModelFactory.shared.loadContainer(from: directory, using: LocalTokenizerLoader()), false) }
         (container, self.vision) = loaded!
         Memory.cacheLimit = 512 * 1024 * 1024
+        if let adapter {
+            let lora = try LoRAContainer.from(directory: adapter)
+            try await container.perform { try lora.load(into: $0.model); eval($0.model) }
+        }
     }
 
     /// モデルの設定に画像の部品があるか

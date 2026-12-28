@@ -43,7 +43,7 @@ private final class FakeHub: URLProtocol, @unchecked Sendable {
             #expect(Set(m.files.map(\.key)).count == m.files.count && Set(m.files.map(\.name)).count == m.files.count)
             for f in m.files {
                 #expect(f.url.scheme == "https" && f.sha256.wholeMatch(of: /[0-9a-f]{64}/) != nil && f.bytes > 0)
-                #expect(f.url.path.contains(/\/resolve\/[0-9a-f]{40}\//))
+                #expect(f.url.path.contains(/\/[0-9a-f]{40}\//))   // 版を固定してある
             }
         }
     }
