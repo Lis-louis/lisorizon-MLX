@@ -1,0 +1,178 @@
+import CryptoKit
+import Foundation
+
+/// 画像のモデルを作る部品 1 つ。版（revision）と中身（sha256）を固定する
+public struct MediaFile: Sendable, Equatable {
+    /// 補助プログラムに渡す設定の名前
+    public var key: String
+    public var url: URL
+    public var name: String
+    public var bytes: Int64
+    public var sha256: String
+    public init(key: String, url: URL, name: String, bytes: Int64, sha256: String) {
+        self.key = key; self.url = url; self.name = name; self.bytes = bytes; self.sha256 = sha256
+    }
+    init(key: String, repo: String, revision: String, name: String, bytes: Int64, sha256: String) {
+        self.init(key: key, url: URL(string: "https://huggingface.co/\(repo)/resolve/\(revision)/\(name)")!, name: name, bytes: bytes, sha256: sha256)
+    }
+}
+
+/// 画像を作るモデル（部品の組み合わせ）
+public struct MediaModel: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var license: String
+    public var files: [MediaFile]
+    public var steps: Int
+    public var cfg: Double
+    public init(id: String, license: String, files: [MediaFile], steps: Int, cfg: Double) {
+        self.id = id; self.license = license; self.files = files; self.steps = steps; self.cfg = cfg
+    }
+
+    public var bytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
+    /// モデルのフォルダの中の置き場所
+    public func directory(in models: URL) -> URL {
+        models.appending(path: "media", directoryHint: .isDirectory).appending(path: id, directoryHint: .isDirectory)
+    }
+    /// 全部の部品がそろっているか（中身は取ったときに照合してあるので、ここでは大きさだけ見る）
+    public func isInstalled(in models: URL) -> Bool {
+        let dir = directory(in: models)
+        return files.allSatisfy { MediaDownloader.size(dir.appending(path: $0.name)) == $0.bytes }
+    }
+    /// 補助プログラムに渡す部品の場所
+    public func paths(in models: URL) -> [String: String] {
+        let dir = directory(in: models)
+        return Dictionary(files.map { ($0.key, dir.appending(path: $0.name).path) }, uniquingKeysWith: { a, _ in a })
+    }
+}
+
+public enum MediaCatalog {
+    public static let models = [
+        MediaModel(id: "FLUX.2-klein-4B", license: "Apache-2.0", files: [
+            MediaFile(key: "diffusion_model_path", repo: "leejet/FLUX.2-klein-4B-GGUF", revision: "3b1f5a9dc3abb32238b053aeb3d823c30afdacbd",
+                      name: "flux-2-klein-4b-Q8_0.gguf", bytes: 4_300_629_440, sha256: "0bba6951258ec8f92d51114a8fa13e66828297bfff58a738f52729b3ef66fa28"),
+            MediaFile(key: "llm_path", repo: "unsloth/Qwen3-4B-GGUF", revision: "22c9fc8a8c7700b76a1789366280a6a5a1ad1120",
+                      name: "Qwen3-4B-Q4_K_M.gguf", bytes: 2_497_281_312, sha256: "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a"),
+            MediaFile(key: "vae_path", repo: "black-forest-labs/FLUX.2-small-decoder", revision: "a3efc24f613ef42d9428af62fdbd6f5fd8856c4a",
+                      name: "full_encoder_small_decoder.safetensors", bytes: 249_519_092, sha256: "ea4273f02d1fafbf8e1d1c2cf6018ed8748652eb0bf34f2dd91171f16f15ab62"),
+        ], steps: 4, cfg: 1),
+    ]
+    public static func model(_ id: String) -> MediaModel? { models.first { $0.id == id } }
+}
+
+/// 部品を取る。止まっても続きから取り、最後に中身を照合してから使える名前にする
+public enum MediaDownloader {
+    /// 取り終えたあとに、起動ディスクなどに残しておく空き
+    static let spareBytes: Int64 = 5_000_000_000
+
+    static func size(_ u: URL) -> Int64? {
+        // URL は大きさを覚えてしまうので、毎回読み直す
+        ((try? FileManager.default.attributesOfItem(atPath: u.resolvingSymlinksInPath().path))?[.size] as? NSNumber)?.int64Value
+    }
+
+    public static func fetch(_ model: MediaModel, into models: URL, session: URLSession = .shared, free: Int64? = nil,
+                             progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws {
+        let fm = FileManager.default, dir = model.directory(in: models)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        func part(_ f: MediaFile) -> URL { dir.appending(path: f.name + ".part") }
+        let missing = model.files.filter { size(dir.appending(path: $0.name)) != $0.bytes }
+        var done = model.bytes - missing.reduce(0) { $0 + $1.bytes }
+        let need = missing.reduce(Int64(0)) { $0 + $1.bytes - min($1.bytes, size(part($1)) ?? 0) }
+        let room = free ?? (try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage.flatMap { $0 > 0 ? $0 : nil }
+            ?? ((try? fm.attributesOfFileSystem(forPath: dir.path))?[.systemFreeSize] as? NSNumber)?.int64Value
+        if let room, room < need + spareBytes {
+            throw APIError(507, String(format: "not enough disk space: %.1f GB is needed, %.1f GB is free", Double(need + spareBytes) / 1e9, Double(room) / 1e9))
+        }
+        for f in missing {
+            let base = done
+            try await fetch(f, part: part(f), session: session) { progress(Double(base + $0) / Double(model.bytes)) }
+            let to = dir.appending(path: f.name)
+            try? fm.removeItem(at: to)
+            try fm.moveItem(at: part(f), to: to)
+            done += f.bytes
+        }
+        progress(1)
+    }
+
+    private static func fetch(_ f: MediaFile, part: URL, session: URLSession, progress: @escaping @Sendable (Int64) -> Void) async throws {
+        var tries = 0
+        while true {
+            try Task.checkCancellation()
+            var have = size(part) ?? 0
+            if have > f.bytes { try FileManager.default.removeItem(at: part); have = 0 }
+            if have == f.bytes { break }
+            do {
+                try await Transfer(part: part, from: have, limit: f.bytes, progress: progress).run(f.url, session: session)
+            } catch let e as APIError { throw e }
+            catch {
+                if Task.isCancelled { throw CancellationError() }
+                // 少しでも進んでいれば数え直す（長いダウンロードで、たまに切れるのは普通のこと）
+                tries = (size(part) ?? 0) > have ? 1 : tries + 1
+                if tries >= 5 { throw error }
+                try await Task.sleep(for: .seconds(tries * 2))
+            }
+        }
+        guard try await digest(part) == f.sha256 else {
+            try? FileManager.default.removeItem(at: part)
+            throw APIError(502, "the downloaded file \(f.name) did not match its checksum")
+        }
+    }
+
+    private static func digest(_ u: URL) async throws -> String {
+        try await Task.detached {
+            let h = try FileHandle(forReadingFrom: u)
+            defer { try? h.close() }
+            var sha = SHA256()
+            while let d = try autoreleasepool(invoking: { try h.read(upToCount: 8 << 20) }), !d.isEmpty { sha.update(data: d) }
+            return sha.finalize().map { String(format: "%02x", $0) }.joined()
+        }.value
+    }
+}
+
+/// 1 回の受け取り。届いた分からファイルに足していく
+private final class Transfer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let part: URL, limit: Int64, progress: @Sendable (Int64) -> Void
+    private var have: Int64, told: Int64 = 0
+    private var file: FileHandle?
+    private var failure: (any Error)?
+    private var waiting: CheckedContinuation<Void, any Error>?
+
+    init(part: URL, from have: Int64, limit: Int64, progress: @escaping @Sendable (Int64) -> Void) {
+        self.part = part; self.have = have; self.limit = limit; self.progress = progress
+    }
+
+    func run(_ url: URL, session: URLSession) async throws {
+        var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        if have > 0 { r.setValue("bytes=\(have)-", forHTTPHeaderField: "Range") }
+        let task = session.dataTask(with: r)
+        task.delegate = self
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { waiting = $0; task.resume() }
+        } onCancel: { task.cancel() }
+    }
+
+    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse) async -> URLSession.ResponseDisposition {
+        do {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200 || code == 206 else { throw code >= 500 || code == 429 ? URLError(.badServerResponse) : APIError(502, "the download server answered \(code)") }
+            if code == 200 { have = 0 }   // 続きからに応じない相手なら、初めから
+            if !FileManager.default.fileExists(atPath: part.path) { FileManager.default.createFile(atPath: part.path, contents: nil) }
+            let f = try FileHandle(forWritingTo: part)
+            try f.truncate(atOffset: UInt64(have)); try f.seekToEnd()
+            file = f
+            return .allow
+        } catch { failure = error; return .cancel }
+    }
+    func urlSession(_ s: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        do {
+            have += Int64(data.count)
+            guard have <= limit else { throw APIError(502, "the downloaded file is larger than expected") }
+            try file?.write(contentsOf: data)
+            if have - told > 4_000_000 || have == limit { told = have; progress(have) }
+        } catch { failure = failure ?? error; dataTask.cancel() }
+    }
+    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        try? file?.close()
+        if let e = failure ?? error { waiting?.resume(throwing: e) } else { waiting?.resume() }
+        waiting = nil
+    }
+}
