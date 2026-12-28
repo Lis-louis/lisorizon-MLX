@@ -12,6 +12,8 @@ public struct APIError: Error, Sendable, Equatable {
     public static let contextLengthExceeded = "context_length_exceeded"
     /// Mac の保護のため止まっている
     public static let protectionPaused = "protection_paused"
+    /// Web の検索が設定で切ってある
+    public static let webDisabled = "web_disabled"
     /// 空いているメモリが足りない
     public static let memoryLow = "memory_low"
     /// 保護のためモデルを降ろした直後で、まだ読み込み直せない

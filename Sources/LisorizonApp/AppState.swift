@@ -598,7 +598,11 @@ struct PendingApproval: Identifiable {
                                     pull: { name in try await MainActor.run { try self.pull(name) } },
                                     download: { shared.download },
                                     memory: { [weak self] in await self?.memoryJSON() ?? .null },
-                                    reclaim: { [weak self] need in await self?.apiReclaim(need) ?? .null })
+                                    reclaim: { [weak self] need in await self?.apiReclaim(need) ?? .null },
+                                    web: { [weak self] r in
+                                        guard let cfg = await self?.config.web else { throw APIError(503, "shutting down") }
+                                        return try await Web.answer(r, cfg)
+                                    })
         let s = APIServer(port: UInt16(port), context: context)
         do { try await s.start(); server = s; serverOn = true }
         catch { self.error = L("API を始められません。ポート \(port) がほかで使われているかもしれません。", "Could not start the API. Port \(port) may be in use.") }

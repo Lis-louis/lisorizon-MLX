@@ -23,15 +23,18 @@ public struct ServerContext: Sendable {
     public var memory: @Sendable () async -> JSON
     /// 登録したものを閉じてメモリを空ける（要る GB。nil なら登録したものを全部）
     public var reclaim: @Sendable (Double?) async -> JSON
+    /// Web を探す・ページを読む（設定で切ってあれば断る）
+    public var web: @Sendable (WebRequest) async throws -> JSON
     public init(pool: ModelPool, pacer: @escaping @Sendable () -> any Pacer, access: @escaping @Sendable () -> (keys: [APIKey], required: Bool, autoLoad: Bool),
                 protection: @escaping @Sendable () -> JSON, version: String,
                 paused: @escaping @Sendable () -> (reason: String, retryAfter: Int)? = { nil },
                 pull: @escaping @Sendable (String) async throws -> Void = { _ in throw APIError(404, "not supported") },
                 download: @escaping @Sendable () -> JSON = { .null },
                 memory: @escaping @Sendable () async -> JSON = { .null },
-                reclaim: @escaping @Sendable (Double?) async -> JSON = { _ in .null }) {
+                reclaim: @escaping @Sendable (Double?) async -> JSON = { _ in .null },
+                web: @escaping @Sendable (WebRequest) async throws -> JSON = { _ in throw APIError(404, "not supported") }) {
         self.pool = pool; self.pacer = pacer; self.access = access; self.protection = protection; self.version = version; self.paused = paused
-        self.pull = pull; self.download = download; self.memory = memory; self.reclaim = reclaim
+        self.pull = pull; self.download = download; self.memory = memory; self.reclaim = reclaim; self.web = web
     }
 }
 
@@ -189,6 +192,11 @@ public final class APIServer: @unchecked Sendable {
                 guard caller.canManage else { throw APIError(403, "this API key cannot free memory") }
                 let req = try ReclaimRequest(json: r.body)
                 await s.reply(200, OpenAIJSON.data(await context.reclaim(req.needGB).any as? [String: Any] ?? [:]))
+            case ("POST", "/api/v1/web/search"), ("POST", "/api/v1/web/fetch"):
+                let req = try r.path.hasSuffix("search") ? WebRequest(search: r.body) : WebRequest(fetch: r.body)
+                try admission.enter(caller.owner)
+                defer { admission.leave(caller.owner) }
+                await s.reply(200, OpenAIJSON.data(try await context.web(req).any as? [String: Any] ?? [:]))
             default: throw APIError(404, "not found")
             }
         } catch let e as APIError {

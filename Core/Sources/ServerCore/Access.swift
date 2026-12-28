@@ -97,6 +97,19 @@ public struct ManageRequest: Sendable, Equatable {
     }
 }
 
+/// Web を探す・ページを読む頼み（POST /api/v1/web/search・/api/v1/web/fetch）
+public enum WebRequest: Sendable, Equatable {
+    case search(String), fetch(String)
+    public init(search data: Data) throws { self = .search(try Self.field("query", data, limit: 500)) }
+    public init(fetch data: Data) throws { self = .fetch(try Self.field("url", data, limit: 4000)) }
+    private static func field(_ name: String, _ data: Data, limit: Int) throws -> String {
+        guard let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw APIError(400, "body must be a JSON object") }
+        guard let s = (body[name] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else { throw APIError(400, "\(name) is required") }
+        guard s.count <= limit else { throw APIError(400, "\(name) is too long") }
+        return s
+    }
+}
+
 /// メモリを空ける頼み（POST /api/v1/memory/reclaim）。need_gb を書かなければ、登録したものを全部閉じる
 public struct ReclaimRequest: Sendable, Equatable {
     public var needGB: Double?

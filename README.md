@@ -213,6 +213,8 @@ http://127.0.0.1:8081/v1
 | `POST /api/v1/models/unload` | Unloads a model (all models if `model` is left out) |
 | `GET /api/v1/memory` | Free memory, and the running items on the "allowed to close" list |
 | `POST /api/v1/memory/reclaim` | Closes items on the "allowed to close" list to free memory (`{"need_gb": 2}` closes only what is needed; leave it out to close them all). Never closes other apps |
+| `POST /api/v1/web/search` | Searches the web with the provider set in Settings (`{"query": "..."}` → `results` with `title`, `url`, `snippet`). Returns 403 `web_disabled` when web access is off |
+| `POST /api/v1/web/fetch` | Reads a public web page as text (`{"url": "https://..."}` → `text`). Addresses inside this Mac or your home network are refused |
 | `POST /api/v1/models/pull` | Downloads a model from Hugging Face (`{"model": "author/name"}`; progress is in `download` in the status) |
 
 ```sh
