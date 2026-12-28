@@ -118,7 +118,7 @@ Click **Create** at the top of the sidebar. The first time, download the image m
 - Protection applies: the app checks the temperature after every drawing step and rests or pauses if needed.
 - Images are saved in `~/Library/Application Support/lisorizon-MLX/media`, with a metadata mark that they were made by AI. Nothing is sent outside your Mac.
 - For a video, choose **Video** at the top. The first time, download [FastWan2.2 5B](https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers) (7.9 GB). It makes silent clips of 1 to 5 seconds at 832×480 or 1280×704, from text or starting from an image. English descriptions work best.
-- Videos take time. On an M6 with 24 GB, expect about 1.5 minutes for a 2-second 832×480 clip and about 9 minutes for a 5-second 1280×704 clip, longer when your Mac is hot. The screen shows an estimate before you start. Chats wait while a video is being made.
+- Videos take time. On an M6 with 24 GB, a 2-second 480×832 clip took about 1 minute, a 3-second 832×480 clip about 4.5 minutes, and a 5-second 1280×704 clip about 15 minutes, including pauses to cool a hot chip. The screen shows an estimate without those pauses before you start. Fine distinctions, such as dog breeds, often come out wrong. Chats wait while a video is being made.
 - If making something ever needs far more memory than expected, the app stops it at once to protect your Mac.
 
 ### Answering from your documents

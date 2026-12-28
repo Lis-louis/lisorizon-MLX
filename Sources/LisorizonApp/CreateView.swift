@@ -65,8 +65,8 @@ struct CreateView: View {
 
     private var estimate: some View {
         let m = max(1, Int((studio.videoEstimate / 60).rounded()))
-        return Text(L("音のない短い動画です。この設定では、およそ \(m) 分かかります（M6 で測った目安。Mac が熱いときは、もっとかかります）。その間、会話の返事は待ちます。",
-                      "A short clip without sound. These settings take about \(m) min (measured on an M6; longer when your Mac is hot). Chats wait until it finishes."))
+        return Text(L("音のない短い動画です。この設定では、およそ \(m) 分かかります（M6 で測った目安。チップを冷ます休みが入ると、倍ほどになることもあります）。その間、会話の返事は待ちます。",
+                      "A short clip without sound. These settings take about \(m) min (measured on an M6; pauses to cool a hot chip can double it). Chats wait until it finishes."))
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 

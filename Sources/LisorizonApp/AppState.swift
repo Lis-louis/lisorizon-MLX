@@ -781,7 +781,7 @@ enum ModelScanner {
         func children(_ u: URL) -> [URL] { (try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? [] }
         func model(_ u: URL) -> ModelInfo? {
             guard fm.fileExists(atPath: u.appending(path: "config.json").path) else { return nil }
-            let weights = ((try? fm.contentsOfDirectory(at: u, includingPropertiesForKeys: [.fileSizeKey])) ?? []).filter { $0.pathExtension == "safetensors" }
+            let weights = ((try? fm.contentsOfDirectory(at: u.resolvingSymlinksInPath(), includingPropertiesForKeys: [.fileSizeKey])) ?? []).filter { $0.pathExtension == "safetensors" }
             guard !weights.isEmpty else { return nil }
             // 分かれたモデルは、全部そろっているものだけ出す（ダウンロードの途中を出さない）
             if let d = try? Data(contentsOf: u.appending(path: "model.safetensors.index.json")),
