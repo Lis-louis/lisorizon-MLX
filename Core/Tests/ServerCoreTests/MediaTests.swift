@@ -81,6 +81,13 @@ import Testing
         #expect(made.first?.url.lastPathComponent == "a.png")
     }
 
+    @Test func aHelperThatDoesNotExitAfterFinishingIsClosed() async throws {
+        let f = try fake(#"echo '{"event":"saved","path":"/nonexistent/a.png","seed":9}'; echo '{"event":"done"}'; exec sleep 60"#)
+        defer { try? FileManager.default.removeItem(at: f.folder) }
+        let made = try await MediaRunner.run(helper: f.helper, job: job(f.folder), rest: { _, _ in })
+        #expect(made.count == 1)
+    }
+
     @Test func helperFailuresAreReported() async throws {
         let told = try fake(#"echo '{"event":"error","message":"bad model"}'; exit 1"#)
         let crashed = try fake("echo boom >&2; exit 7")

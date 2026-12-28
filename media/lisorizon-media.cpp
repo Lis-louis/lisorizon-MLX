@@ -193,7 +193,9 @@ int main() {
         say({{"event", "error"}, {"message", e.what()}});
         code = 1;
     }
-    std::fflush(nullptr);
+    // すべてを fflush(nullptr) で書き出すと、標準入力を待っているスレッドと取り合って固まる
+    std::fflush(stdout);
+    std::fflush(stderr);
     // 片付けは OS に任せる（後始末で止まることを防ぐ）
     std::_Exit(code);
 }

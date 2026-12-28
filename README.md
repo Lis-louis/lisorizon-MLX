@@ -28,6 +28,7 @@
 - **Undo and redo**: regenerate a reply, edit and resend a message, and put back files the AI changed with its tools.
 - **Projects, schedules and hooks**: group chats with their own instructions, files and model; ask the AI at a set time; run your own commands before or after a tool.
 - **MCP**: external tools over a command or an address (HTTP), with headers and environment variables.
+- **Create images**: make images from text, or change an image you have, entirely on your Mac. From its own screen, in a chat, or over the API.
 - **Export and voice**: export a chat as Markdown; type with macOS Dictation.
 - **Conversation length that fits your memory**: the limit comes from your memory and the model, and grows for work. Near the limit, earlier messages are summarized.
 - **CLI**: use `lisorizon` in Terminal to chat, work, and manage models. It goes through the app's API, so protection still applies.
@@ -95,12 +96,22 @@ With a model that supports tool calling (Qwen3, gpt-oss, Gemma and others), the 
 | Calendar, Reminders | Read and add events and reminders | Asks (and macOS asks for access the first time) |
 | Clipboard | Read and copy | Asks |
 | Web | Search and read pages (off by default) | Turning it on counts as permission |
+| Create images | Makes a new image and shows it in the chat (only when an image model is installed) | Doesn't ask |
 | Remember | Save something about you for future chats | Always asks |
 | MCP | External tools you add in Settings | Asks unless the tool is marked read-only |
 
 - In everyday chats, the AI can read and change files only inside the folders you add in **Settings → Agent**.
 - Choose what runs without asking: **Always ask (recommended)**, **Auto-edit files**, or **Full auto**. You can also change it per chat.
 - Each tool use is recorded in the chat, including the diff of any file change.
+
+### Creating images
+
+Click **Create Images** at the top of the sidebar. The first time, download the image model there ([FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B), 7 GB, Apache-2.0). An interrupted download continues where it left off.
+
+- Describe the image, choose a shape and how many, and click **Create** (⌘Return). Add a **Source Image** to have it changed as you describe.
+- The model uses memory only while it works. If memory is short, unused chat models are unloaded first and load again when you next chat.
+- Protection applies: the app checks the temperature after every drawing step and rests or pauses if needed.
+- Images are saved in `~/Library/Application Support/lisorizon-MLX/media`, with a metadata mark that they were made by AI. Nothing is sent outside your Mac.
 
 ### Work mode
 
@@ -208,6 +219,7 @@ http://127.0.0.1:8081/v1
 | `GET /v1/models` | Lists the models you can use (`loaded` tells whether each is loaded) |
 | `POST /v1/chat/completions` | Chat, with `stream`, `tools` and images |
 | `POST /v1/embeddings` | Turns text into vectors with an embedding model (OpenAI format; `input` is a string or up to 256 strings) |
+| `POST /v1/images/generations` | Makes images with an image model (OpenAI format; returns base64 PNG) |
 | `GET /api/v1/status` | Protection state, each model's state, and how many requests are waiting |
 | `POST /api/v1/models/load` | Loads a model (`{"model": "name"}`) |
 | `POST /api/v1/models/unload` | Unloads a model (all models if `model` is left out) |
@@ -234,7 +246,10 @@ curl http://127.0.0.1:8081/v1/chat/completions \
 - **Embeddings**: download an embedding model (for example `mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ`) and call `POST /v1/embeddings`.
   A model counts as an embedding model when its folder has sentence-transformers files (`modules.json`, `1_Pooling`), when `config.json` lists only `…Model` architectures, or when its folder name contains `embed`.
   Embedding models are small, so they stay loaded next to a large model instead of replacing it. Vectors are normalized to length 1.
-  `dimensions` shortens them (and normalizes again), and `encoding_format: "base64"` returns little-endian float32. The status shows `kind` (`chat` or `embedding`) for each model.
+  `dimensions` shortens them (and normalizes again), and `encoding_format: "base64"` returns little-endian float32. The status shows `kind` (`chat`, `embedding` or `image`) for each model.
+- **Creating images**: `prompt`, `size` (`"1024x1024"`; each side 256 to 1536 in steps of 16, up to 1,048,576 pixels in total), `n` (1 to 4), and `model` if you want to name it.
+  Two additions to the OpenAI format: `seed` (the same seed makes the same image) and `image` (a data URL to change). Only `b64_json` and PNG are supported. The app needs permission to load models. Images made over the API are not kept on this Mac.
+  To get the model over the API, pull `FLUX.2-klein-4B`.
 
 ### Per-app keys
 
@@ -295,6 +310,7 @@ Several apps can share lisorizon-MLX. Requests wait in a queue and are answered 
 git clone https://github.com/Lis-louis/lisorizon-MLX.git
 cd lisorizon-MLX
 scripts/build.sh          # takes several minutes the first time
+scripts/build-media.sh    # builds the image helper (needs CMake)
 scripts/make-app.sh       # creates build/lisorizon-MLX.app
 open build/lisorizon-MLX.app
 
@@ -311,6 +327,7 @@ Sources/LisorizonEngine/  runs the AI and the API server
 Sources/LisorizonApp/     the app's screens
 Sources/lisorizon/        the CLI (lisorizon command)
 Sources/lisorizon-bench/  measuring tool
+media/                    image helper, built on stable-diffusion.cpp
 scripts/                  build and packaging scripts
 Assets/                   icon and lisorizon logo
 ```
@@ -321,7 +338,7 @@ Assets/                   icon and lisorizon logo
 
 | What | License |
 |---|---|
-| Code (`Sources/`, `Core/`, `scripts/`) and the app icon (`Assets/app-icon.png`) | [MIT License](LICENSE) |
+| Code (`Sources/`, `Core/`, `media/`, `scripts/`) and the app icon (`Assets/app-icon.png`) | [MIT License](LICENSE) |
 | **The lisorizon logo** (`Assets/lisorizon_logo.png`) | **Custom terms, not MIT**: [Logo Guidelines](BRAND_GUIDELINES.md#english) |
 | Components used by the app | [Their own licenses](THIRD_PARTY_LICENSES.txt) (MIT, Apache 2.0 and others) |
 | AI models | Not included. Each model has its own terms |

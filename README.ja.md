@@ -35,6 +35,7 @@
 - **モデル**：Hugging Face からダウンロードするか、持っているフォルダを選べる
 - **ほかのアプリからも使える**：OpenAI 互換の API。この Mac の中だけで使える
 - **複数のアプリ・複数のモデル**：アプリが頼みに書いたモデルを読み込み、メモリの上限の中で入れ替える。同時に来た頼みは順番に処理する
+- **画像をつくる**：文から画像をつくる・手持ちの画像を変える。すべて Mac の中で行い、専用の画面・会話・API から使える
 - **道具呼び出しと画像**：OpenAI の形の `tools` と、画像（`image_url` の data: URL）に対応
 - **アプリごとの鍵と優先度**：どのアプリの頼みを先にするかを決められる。鍵のないアプリを断ることもできる
 - **ネイティブ**：Swift・SwiftUI・[MLX](https://github.com/ml-explore/mlx-swift) で作成。日本語と英語、ライトとダークに対応
@@ -95,12 +96,22 @@
 | カレンダー・リマインダー | 予定やリマインダーを見る・足す | たずねる（初めは macOS の許可も） |
 | クリップボード | 読む・入れる | たずねる |
 | Web | 調べる・ページを読む（初めは切ってある） | オンにしたことを許しとみなす |
+| 画像をつくる | 新しい画像をつくり、会話に出す（画像のモデルを入れたときだけ） | たずねない |
 | 覚える | あなたのことを次の会話のために覚える | いつもたずねる |
 | MCP | 設定で足した外の道具 | 読むだけと示されたもの以外はたずねる |
 
 - ふだんの会話では、設定の「エージェント」で足したフォルダの中だけを読み書きできます
 - 許す範囲は「毎回たずねる（おすすめ）」「ファイルの書き換えは自動」「すべて自動」から選べます。会話ごとにも変えられます
 - 道具を使ったあとは、会話の中に記録（書き換えの差分も）が残ります
+
+### 画像をつくる
+
+左の欄の一番上の「**画像をつくる**」を押します。初めは、その画面で画像のモデル（[FLUX.2 klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B)、7 GB、Apache-2.0）をダウンロードします。途中で止まっても、続きから取れます。
+
+- つくりたいものを文で書き、形と枚数を選んで「**つくる**」（⌘Return）を押します。「**元の画像**」を選ぶと、その画像を文のとおりに変えます
+- モデルは、つくっている間だけメモリを使います。足りないときは、使っていない会話のモデルを先に降ろします（次に話しかけると読み込み直します）
+- 保護も効きます。1 ステップ描くたびに温度などを確かめ、必要なら休むか止まります
+- 画像は `~/Library/Application Support/lisorizon-MLX/media` に、AI でつくった印を付けて保存します。外へは何も送りません
 
 ### 作業モード
 
@@ -208,6 +219,7 @@ http://127.0.0.1:8081/v1
 | `GET /v1/models` | 使えるモデルの一覧（`loaded` で読み込み済みかがわかる） |
 | `POST /v1/chat/completions` | 会話する（`stream`・`tools`・画像も使える） |
 | `POST /v1/embeddings` | 埋め込みのモデルで、文を数の並びにする（OpenAI と同じ形。`input` は文 1 つか、256 個までの並び） |
+| `POST /v1/images/generations` | 画像のモデルで画像をつくる（OpenAI と同じ形。base64 の PNG を返す） |
 | `GET /api/v1/status` | 保護の様子・モデルごとの状態・順番待ちの数 |
 | `POST /api/v1/models/load` | モデルを読み込む（`{"model": "名前"}`） |
 | `POST /api/v1/models/unload` | モデルを降ろす（`model` を書かなければ、すべて） |
@@ -234,6 +246,9 @@ curl http://127.0.0.1:8081/v1/chat/completions \
 - **埋め込み**：埋め込みのモデル（例：`mlx-community/Qwen3-Embedding-0.6B-4bit-DWQ`）をダウンロードし、`POST /v1/embeddings` を呼びます。
   フォルダに sentence-transformers のファイル（`modules.json`・`1_Pooling`）があるとき、`config.json` の architectures が「〜Model」だけのとき、フォルダの名前に `embed` が入っているときに、埋め込みのモデルとして扱います。
   埋め込みのモデルは小さいので、大きいモデルと入れ替えずに隣に置きます。数の並びは長さ 1 にそろえて返します。
+- **画像をつくる**：`prompt`、`size`（`"1024x1024"`。縦横はそれぞれ 256〜1536 の 16 の倍数で、合計 1,048,576 画素まで）、`n`（1〜4）、名前で選ぶなら `model` を渡します。
+  OpenAI の形に 2 つ足しています：`seed`（同じ種なら同じ画像）と `image`（変えたい画像の data: URL）。返すのは `b64_json` の PNG だけです。モデルを名前で読み込む許可が要ります。API でつくった画像は、この Mac には残しません。
+  API でモデルを取るときは、`FLUX.2-klein-4B` を pull します。
   `dimensions` で短くでき（そろえ直します）、`encoding_format: "base64"` で little-endian の float32 を返します。status の各モデルの `kind`（`chat` か `embedding`）で種類が分かります
 
 ### アプリごとの鍵
@@ -295,6 +310,7 @@ lisorizon-MLX は、いくつものアプリから使えます。頼みはキュ
 git clone https://github.com/Lis-louis/lisorizon-MLX.git
 cd lisorizon-MLX
 scripts/build.sh          # はじめは数分かかる
+scripts/build-media.sh    # 画像をつくる補助プログラム（CMake が要る）
 scripts/make-app.sh       # build/lisorizon-MLX.app を作る
 open build/lisorizon-MLX.app
 
@@ -311,6 +327,7 @@ Sources/LisorizonEngine/  AI と API サーバーを動かす
 Sources/LisorizonApp/     アプリの画面
 Sources/lisorizon/        CLI（lisorizon コマンド）
 Sources/lisorizon-bench/  測定の道具
+media/                    画像をつくる補助プログラム（stable-diffusion.cpp を使う）
 scripts/                  ビルドと配布用の道具
 Assets/                   アイコンと lisorizon のロゴ
 ```
@@ -321,7 +338,7 @@ Assets/                   アイコンと lisorizon のロゴ
 
 | 対象 | ライセンス |
 |---|---|
-| コード（`Sources/`、`Core/`、`scripts/`）とアプリのアイコン（`Assets/app-icon.png`） | [MIT License](LICENSE) |
+| コード（`Sources/`、`Core/`、`media/`、`scripts/`）とアプリのアイコン（`Assets/app-icon.png`） | [MIT License](LICENSE) |
 | **lisorizon のロゴ**（`Assets/lisorizon_logo.png`） | **MIT ではなく独自ライセンス**：[ロゴの利用ガイドライン](BRAND_GUIDELINES.md#日本語) |
 | アプリが使っている部品 | [それぞれのライセンス](THIRD_PARTY_LICENSES.txt)（MIT、Apache 2.0 など） |
 | AI モデル | 含まれていません。条件はモデルごとに違います |

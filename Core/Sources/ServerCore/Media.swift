@@ -209,7 +209,10 @@ public final class MediaRunner: @unchecked Sendable {
                     working = ProcessInfo.processInfo.systemUptime
                     if !isCancelled { try? input.fileHandleForWriting.write(contentsOf: Data("go\n".utf8)) }
                 case .saved(let path, let seed): made.append(Made(url: URL(fileURLWithPath: path), seed: seed))
-                case .done: finished = true
+                case .done:
+                    finished = true
+                    // 後始末で止まっても待ち続けないように、少し待って終わらせる（画像はもう保存されている）
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [process] in if process.isRunning { process.terminate() } }
                 case .failed(let why): failure = why
                 case .progress: break
                 }
@@ -217,7 +220,7 @@ public final class MediaRunner: @unchecked Sendable {
         }
         process.waitUntilExit()
         let (cancelled, stalled) = lock.withLock { (self.cancelled, self.stalled) }
-        if finished, process.terminationStatus == 0 { return made }
+        if finished, !cancelled { return made }
         // 途中で終わったときは、できていた分も残さない（頼んだ側に渡らないファイルになるため）
         for m in made { try? FileManager.default.removeItem(at: m.url) }
         if cancelled { throw CancellationError() }
