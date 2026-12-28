@@ -164,6 +164,22 @@ public final class APIServer: @unchecked Sendable {
                     await s.reply(200, OpenAIJSON.embeddings(model: lease.embedder.name, vectors: vectors, tokens: result.tokens, base64: req.base64))
                 } catch { await pool.release(lease); throw error }
                 await pool.release(lease)
+            case ("POST", "/v1/images/generations"):
+                let req = try ImageRequest(json: r.body)
+                if let m = req.model, !caller.may(use: m) { throw APIError(403, "this API key cannot use the model '\(m)'") }
+                try admission.enter(caller.owner)
+                defer { admission.leave(caller.owner) }
+                try await waitWhilePaused()
+                let lease = try await pool.leaseImageMaker(req.model, autoLoad: caller.autoLoad ?? access.autoLoad, fromApp: true, owner: caller.name == nil ? nil : caller.owner)
+                // 頼んだアプリに渡したら、この Mac には残さない
+                let folder = FileManager.default.temporaryDirectory.appending(path: "lisorizon-api-\(UUID().uuidString)", directoryHint: .isDirectory)
+                defer { try? FileManager.default.removeItem(at: folder) }
+                do {
+                    if !caller.may(use: lease.maker.name) { throw APIError(403, "this API key cannot use the model '\(lease.maker.name)'") }
+                    let made = try await lease.maker.make(req, into: folder, name: "image", pacer: context.pacer(), priority: caller.priority, owner: caller.owner)
+                    await s.reply(200, OpenAIJSON.images(try made.map { try Data(contentsOf: $0.url) }, created: Int(Date().timeIntervalSince1970)))
+                } catch { await pool.release(lease); throw error }
+                await pool.release(lease)
             case ("GET", "/api/v1/status"):
                 await s.reply(200, OpenAIJSON.data(await status().any as? [String: Any] ?? [:]))
             case ("POST", "/api/v1/models/load"):

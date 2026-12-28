@@ -100,7 +100,9 @@ public struct ToolContext: Sendable {
 public struct ToolOutput: Sendable {
     public var text: String
     public var diff: String?
-    public init(_ text: String, diff: String? = nil) { self.text = text; self.diff = diff }
+    /// 会話に見せる画像のファイル
+    public var images: [String]?
+    public init(_ text: String, diff: String? = nil, images: [String]? = nil) { self.text = text; self.diff = diff; self.images = images }
 }
 
 public struct ToolError: Error, Sendable, CustomStringConvertible {
@@ -368,7 +370,7 @@ public final class AgentRunner: @unchecked Sendable {
         var text: String, record: ToolUse
         do {
             let out = try await tool.run(args, context)
-            text = out.text.isEmpty ? "(done)" : out.text; record = ToolUse(status: .done, summary: summary, diff: out.diff)
+            text = out.text.isEmpty ? "(done)" : out.text; record = ToolUse(status: .done, summary: summary, diff: out.diff, images: out.images)
         } catch is CancellationError {
             return reply("Cancelled.", ToolUse(status: .failed, summary: summary))
         } catch {

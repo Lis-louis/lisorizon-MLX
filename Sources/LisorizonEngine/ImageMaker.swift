@@ -1,0 +1,83 @@
+import AgentCore
+import Foundation
+import ProtectionCore
+import ServerCore
+
+/// 画像を作るモデル。計算は補助プログラム（lisorizon-media）がするので、作っている間だけメモリを使う。
+/// 会話のモデルと同じ順番待ち（gate）を通る（GPU を取り合わない）
+public final class ImageMaker: Sendable {
+    public let name: String
+    private let model: MediaModel
+    private let directory: URL
+    private let helper: URL
+    private let turn: PriorityGate
+    private let jobs = Jobs()
+
+    /// アプリに入っている補助プログラム（無ければ nil）
+    public static var bundledHelper: URL? {
+        // 試験では、組み立てたばかりのものを指定できる
+        if let p = ProcessInfo.processInfo.environment["LISORIZON_MEDIA_HELPER"], !p.isEmpty { return URL(fileURLWithPath: p) }
+        let u = Bundle.main.bundleURL.appending(path: "Contents/Helpers/lisorizon-media")
+        return FileManager.default.isExecutableFile(atPath: u.path) ? u : nil
+    }
+
+    init(name: String, directory: URL, gate: PriorityGate) throws {
+        guard let model = MediaCatalog.model(name) else { throw APIError(404, "image model '\(name)' was not found") }
+        guard let helper = Self.bundledHelper else { throw APIError(500, "the image helper is missing from this app") }
+        self.name = name; self.model = model; self.directory = directory; self.helper = helper; turn = gate
+    }
+
+    public var busy: Bool { jobs.count > 0 }
+
+    /// 画像を作って folder に保存する。取り消すと補助プログラムを終わらせ、途中の画像は残さない
+    public func make(_ r: ImageRequest, into folder: URL, name: String, pacer: any Pacer, priority: Priority = .normal, owner: String = "",
+                     progress: @escaping @Sendable (MediaEvent) -> Void = { _ in }) async throws -> [MediaRunner.Made] {
+        let job = Task { [self] in
+            try await turn.enter(priority, owner: owner)
+            do {
+                let made = try await run(r, folder, name, pacer, progress)
+                await turn.leave()
+                return made
+            } catch { await turn.leave(); throw error }
+        }
+        let id = jobs.add { job.cancel() }
+        defer { jobs.remove(id) }
+        return try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
+    }
+
+    private func run(_ r: ImageRequest, _ folder: URL, _ name: String, _ pacer: any Pacer, _ progress: @escaping @Sendable (MediaEvent) -> Void) async throws -> [MediaRunner.Made] {
+        let fm = FileManager.default
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        var source: URL?
+        if let data = r.source {
+            let u = fm.temporaryDirectory.appending(path: "lisorizon-source-\(UUID().uuidString)")
+            try Paths.writePrivate(data, to: u)
+            source = u
+        }
+        defer { if let source { try? fm.removeItem(at: source) } }
+        let job = MediaJob(request: r, model: model.paths(at: directory), steps: model.steps, cfg: model.cfg,
+                           seed: r.seed ?? Int.random(in: 0...Int(Int32.max)), folder: folder, name: name, source: source)
+        return try await MediaRunner.run(helper: helper, job: job, rest: { work, cancelled in pacer.rest(afterWork: work, cancelled: cancelled) }, progress: progress)
+    }
+
+    /// 作っている途中なら取り消して、終わるのを待つ
+    func close() async {
+        jobs.cancelAll()
+        while busy { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    private final class Jobs: @unchecked Sendable {
+        private let lock = NSLock()
+        private var all: [UUID: @Sendable () -> Void] = [:]
+        var count: Int { lock.withLock { all.count } }
+        func add(_ cancel: @escaping @Sendable () -> Void) -> UUID { let id = UUID(); lock.withLock { all[id] = cancel }; return id }
+        func remove(_ id: UUID) { _ = lock.withLock { all.removeValue(forKey: id) } }
+        func cancelAll() { for c in lock.withLock({ Array(all.values) }) { c() } }
+    }
+}
+
+/// 使っている間は降ろされない、画像のモデルの借り物
+public struct ImageLease: Sendable {
+    public let maker: ImageMaker
+    let ticket: UUID
+}

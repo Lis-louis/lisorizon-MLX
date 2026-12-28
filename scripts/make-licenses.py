@@ -5,7 +5,12 @@ root = pathlib.Path(__file__).resolve().parent.parent
 src = root / "build/derived/SourcePackages/checkouts"
 skip = {"tests", "test", "docs", "documentation", "examples", ".git"}
 out, seen, missing = [], set(), []
-for pkg in sorted(p for p in src.iterdir() if p.is_dir()):
+# 画像の補助プログラムの元（scripts/build-media.sh が取る）。組み立てに入れていない部品は除く
+media = root / "build/sdcpp"
+skip |= {"cutlass", "libwebp", "libwebm", "opus", "frontend", "build"}
+if not media.is_dir():
+    raise SystemExit("run scripts/build-media.sh first")
+for pkg in [*sorted(p for p in src.iterdir() if p.is_dir()), media]:
     found = False
     for f in sorted(pkg.rglob("*")):
         rel = f.relative_to(pkg)
@@ -21,6 +26,14 @@ for pkg in sorted(p for p in src.iterdir() if p.is_dir()):
         out.append(f"{'=' * 72}\n{pkg.name}/{rel}\n{'=' * 72}\n{text}\n")
     if not found:
         missing.append(pkg.name)
+# ライセンスがソースの中に書いてある部品
+def inside(name, start, end):
+    text = (media / "thirdparty" / name).read_text(errors="replace")
+    i = text.rindex(start)
+    out.append(f"{'=' * 72}\nsdcpp/thirdparty/{name}\n{'=' * 72}\n{text[i:text.index(end, i) + len(end)].strip()}\n")
+inside("miniz.h", "Copyright 2013-2014 RAD", "THE SOFTWARE.")
+mit = (media / "LICENSE").read_text()
+out.append(f"{'=' * 72}\nsdcpp/thirdparty/json.hpp\n{'=' * 72}\nMIT License\n\nCopyright (c) 2013-2022 Niels Lohmann <https://nlohmann.me>\n\n{mit[mit.index('Permission is hereby'):].strip()}\n")
 if missing:
     raise SystemExit("license not found: " + ", ".join(missing))
 (root / "THIRD_PARTY_LICENSES.txt").write_text("\n".join(out))

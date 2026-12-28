@@ -135,6 +135,10 @@ struct PendingApproval: Identifiable {
     private var watcher: DispatchSourceFileSystemObject?
     private let cliKey: APIKey
 
+    /// 画像をつくるところと、その画面を出しているか
+    let studio: Studio
+    var creating = false
+
     init() {
         let args = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         let cfg = ConfigFile.load() ?? Self.migrate()
@@ -148,6 +152,7 @@ struct PendingApproval: Identifiable {
         let modelLog = ModelLog(url: Paths.modelLog)
         self.modelLog = modelLog
         pool = ModelPool(policy: .init(budgetGB: 1), log: { modelLog.write($0) })
+        studio = Studio(pool: pool, governor: governor)
         modelLog.write("start version=\(Self.version) hidden=\(hidden)")
         cliKey = CLIToken.key()
         keys = Self.loadKeys()
@@ -265,9 +270,9 @@ struct PendingApproval: Identifiable {
         loaded = await pool.loaded
         waiting = await pool.gate.waitingCount
         if Date().timeIntervalSince(lastScheduleCheck) >= 20 { lastScheduleCheck = Date(); checkSchedules() }
-        // 埋め込みのモデルは会話に使わない（API の /v1/embeddings だけ）
-        let embedding = Set(models.filter { $0.kind == .embedding }.map(\.name))
-        let ready = loaded.filter { !$0.loading && !embedding.contains($0.name) }.map(\.name)
+        // 埋め込みと画像のモデルは会話に使わない
+        let others = Set(models.filter { $0.kind != .chat }.map(\.name))
+        let ready = loaded.filter { !$0.loading && !others.contains($0.name) }.map(\.name)
         // しばらく使わずに降ろしたモデルは、選んだままにする（次に送ると読み込み直す）。フォルダから消えたときだけ外す
         if let c = chatModel, !models.contains(where: { $0.name == c }), !generating { chatModel = nil }
         if chatModel == nil { chatModel = ready.contains(config.chat.model ?? "") ? config.chat.model : ready.first }
@@ -401,6 +406,7 @@ struct PendingApproval: Identifiable {
 
     func newConversation(_ mode: ConversationMode, workspace: URL? = nil, project: UUID? = nil) {
         guard !generating else { return }
+        creating = false
         current = Conversation(mode: mode, model: chatModel, workspace: workspace?.path)
         current.project = project
         // プロジェクトのモデルが読み込んであれば、それに切り替える
@@ -410,7 +416,9 @@ struct PendingApproval: Identifiable {
     }
 
     func open(_ id: UUID) {
-        guard !generating, id != current.id, let c = store.load(id) else { return }
+        guard !generating else { return }
+        creating = false
+        guard id != current.id, let c = store.load(id) else { return }
         current = c; usage = nil; attachments = []
         if let m = c.model, loaded.contains(where: { $0.name == m && !$0.loading }) { chatModel = m }
         checkpointTurns = Set(Checkpoints.turns(c.id))
@@ -494,6 +502,11 @@ struct PendingApproval: Identifiable {
         }
     }
 
+    /// アプリだけの道具。画像の道具は、画像のモデルがあるときだけ
+    var appTools: [any AgentTool] {
+        AppTools.all + (models.contains { $0.kind == .image } ? [GenerateImageTool(studio: studio)] : [])
+    }
+
     var client: LocalModelClient {
         let governor = self.governor
         return LocalModelClient(pool: pool, pacer: { GovernorPacer(governor) })
@@ -520,7 +533,7 @@ struct PendingApproval: Identifiable {
         job = Task {
             let mcpTools = useTools ? await mcp.tools(for: cfg.agent.mcp) : []
             mcpProblems = await mcp.problems
-            let tools = useTools ? Toolbox.tools(for: ctx, extra: AppTools.all, mcp: mcpTools) : []
+            let tools = useTools ? Toolbox.tools(for: ctx, extra: appTools, mcp: mcpTools) : []
             let runner = AgentRunner(client: client, tools: tools, context: ctx, host: host)
             runner.allowed = allowed[start.id] ?? []
             do {
@@ -656,24 +669,28 @@ struct PendingApproval: Identifiable {
     /// Hugging Face から取る（画面と API の両方から）
     func pull(_ raw: String) throws {
         let id = raw.trimmingCharacters(in: .whitespaces)
-        guard Self.validRepo(id) else { throw APIError(400, L("「作者/モデル名」の形で入れてください。", "Use the form author/model-name.")) }
+        let media = MediaCatalog.model(id)
+        guard media != nil || Self.validRepo(id) else { throw APIError(400, L("「作者/モデル名」の形で入れてください。", "Use the form author/model-name.")) }
         guard downloadJob == nil else { throw APIError(409, L("ほかのモデルを取っています。", "Another download is in progress.")) }
         download = 0; downloadName = id
         shared.set(download: .object(["model": .string(id), "progress": .double(0)]))
         let base = folder, shared = self.shared
         downloadJob = Task {
             do {
-                _ = try await HubApi(downloadBase: base, cache: nil).snapshot(from: id, matching: ["*.safetensors", "*.json", "*.jinja", "*.txt", "*.model"]) { @Sendable (p: Progress) in
-                    let f = p.fractionCompleted
+                let report: @Sendable (Double) -> Void = { f in
                     shared.set(download: .object(["model": .string(id), "progress": .double((f * 1000).rounded() / 1000)]))
                     Task { @MainActor in if self.download != nil { self.download = f } }
                 }
+                if let media { try await MediaDownloader.fetch(media, into: base, progress: report) }
+                else { _ = try await HubApi(downloadBase: base, cache: nil).snapshot(from: id, matching: ["*.safetensors", "*.json", "*.jinja", "*.txt", "*.model"]) { @Sendable (p: Progress) in
+                    report(p.fractionCompleted)
+                } }
                 shared.set(download: .object(["model": .string(id), "progress": .double(1), "done": .bool(true)]))
             } catch is CancellationError {
                 shared.set(download: .object(["model": .string(id), "error": .string("cancelled")]))
             } catch {
                 shared.set(download: .object(["model": .string(id), "error": .string(error.localizedDescription)]))
-                if !Task.isCancelled { self.error = L("ダウンロードできませんでした：", "Download failed: ") + error.localizedDescription }
+                if !Task.isCancelled { self.error = L("ダウンロードできませんでした：", "Download failed: ") + ((error as? APIError)?.message ?? error.localizedDescription) }
             }
             download = nil; downloadName = nil; downloadJob = nil
             refresh()
@@ -714,6 +731,7 @@ struct PendingApproval: Identifiable {
         closing = true
         stop()
         server?.stop(); downloadJob?.cancel()
+        await studio.stop()
         await mcp.stopAll()
         while loadingName != nil { try? await Task.sleep(for: .milliseconds(100)) }
         await unloadAll()
@@ -762,6 +780,8 @@ enum ModelScanner {
             for u in level { if let m = model(u) { found.append(m) } else { next += children(u) } }
             level = Array(next.prefix(500))
         }
+        // 画像のモデルは、部品が全部そろっているものだけ
+        found += MediaCatalog.models.filter { $0.isInstalled(in: folder) }.map { ModelInfo(name: $0.id, url: $0.directory(in: folder), gb: $0.memoryGB, kind: .image) }
         // 同じ名前は最初の 1 つだけ（名前で選ぶため）
         var seen = Set<String>()
         return found.sorted { $0.url.path < $1.url.path }.filter { seen.insert($0.name).inserted }.sorted { $0.name < $1.name }

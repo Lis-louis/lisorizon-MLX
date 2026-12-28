@@ -32,7 +32,11 @@ public struct ToolUse: Codable, Sendable, Equatable {
     public var summary: String
     /// 書き換えの差分（あれば）
     public var diff: String?
-    public init(status: Status, summary: String, diff: String? = nil) { self.status = status; self.summary = summary; self.diff = diff }
+    /// 作った画像のファイル（あれば）
+    public var images: [String]?
+    public init(status: Status, summary: String, diff: String? = nil, images: [String]? = nil) {
+        self.status = status; self.summary = summary; self.diff = diff; self.images = images
+    }
 }
 
 /// 会話の 1 つの発言

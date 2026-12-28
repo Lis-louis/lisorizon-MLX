@@ -3,7 +3,10 @@
 set -e
 cd "${0:h}/.."
 P=build/derived/Build/Products/Release; A=build/lisorizon-MLX.app
-rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources"
+[[ -x build/media/lisorizon-media ]] || { echo "error: run scripts/build-media.sh first"; exit 1; }
+rm -rf "$A"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Resources" "$A/Contents/Helpers"
+# 画像を作る補助プログラム（作るときだけ動く）
+cp build/media/lisorizon-media "$A/Contents/Helpers/"
 cp "$P/LisorizonApp" "$A/Contents/MacOS/lisorizon-MLX"
 # 端末のコマンド（設定の「CLI」から /usr/local/bin にリンクを置ける）
 cp "$P/lisorizon" "$A/Contents/MacOS/lisorizon"
@@ -39,5 +42,6 @@ cat > "$A/Contents/Info.plist" <<X
 <key>NSAppleEventsUsageDescription</key><string>設定で選んだとき、ブラウザの長く見ていないタブを閉じてメモリを空けるために使います。lisorizon コマンドを入れるときのパスワードの確認にも使います。Used to close browser tabs you have not viewed for a while, if you turn that on, and to ask for a password when installing the lisorizon command.</string>
 </dict></plist>
 X
+codesign --force --sign - "$A/Contents/Helpers/lisorizon-media"
 codesign --force --sign - "$A/Contents/MacOS/lisorizon"
 codesign --force --sign - "$A"

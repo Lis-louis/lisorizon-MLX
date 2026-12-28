@@ -207,7 +207,7 @@ extension AppState {
         var ctx = toolContext(conv)
         ctx.checkpoint = Checkpoints.Recorder(conversation: conv.id, turn: message.id)
         let mcpTools = cfg.agent.tools ? await mcp.tools(for: cfg.agent.mcp) : []
-        let tools = cfg.agent.tools ? Toolbox.tools(for: ctx, extra: AppTools.all, mcp: mcpTools) : []
+        let tools = cfg.agent.tools ? Toolbox.tools(for: ctx, extra: appTools, mcp: mcpTools) : []
         let runner = AgentRunner(client: client, tools: tools, context: ctx, host: Unattended())
         let done = try await Self.within(30 * 60, runner, message, conv)
         save(done)

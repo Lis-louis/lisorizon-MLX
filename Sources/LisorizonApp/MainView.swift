@@ -22,7 +22,7 @@ struct MainView: View {
             Sidebar(state: state, showModels: $showModels, licenses: $licenses, renaming: $renaming, newTitle: $newTitle, editingProject: $editingProject, writing: $writing)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 250, max: 340)
         } detail: {
-            chat
+            if state.creating { CreateView(state: state) } else { chat }
         }
         .tint(Look.accent)
         .sheet(isPresented: $showModels) { ModelsSheet(state: state) }
@@ -146,8 +146,8 @@ struct MainView: View {
 
     /// モデルを選ぶ。読み込んだものだけを並べ、管理は別の窓で行う
     private var modelMenu: some View {
-        let embedding = Set(state.models.filter { $0.kind == .embedding }.map(\.name))
-        let ready = state.loaded.filter { !$0.loading && !embedding.contains($0.name) }
+        let others = Set(state.models.filter { $0.kind != .chat }.map(\.name))
+        let ready = state.loaded.filter { !$0.loading && !others.contains($0.name) }
         let name = state.loadingName.map { L("\($0) を読み込み中…", "Loading \($0)…") } ?? state.chatModel ?? L("モデルを選ぶ", "Choose a Model")
         return Menu {
             if !ready.isEmpty {
@@ -282,7 +282,12 @@ private struct Sidebar: View {
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
-        List(selection: Binding(get: { state.current.id }, set: { if let id = $0 { state.open(id) } })) {
+        List(selection: Binding(get: { state.creating ? nil : state.current.id }, set: { if let id = $0 { state.open(id) } })) {
+            Section {
+                Button { state.creating = true } label: { Label(L("画像をつくる", "Create Images"), systemImage: "photo.on.rectangle.angled") }
+                    .buttonStyle(.plain).foregroundStyle(state.creating ? AnyShapeStyle(Look.accentText) : AnyShapeStyle(.primary))
+                    .accessibilityAddTraits(state.creating ? .isSelected : [])
+            }
             ForEach(state.config.projects) { p in
                 let rows = state.conversations.filter { $0.project == p.id }
                 Section {
@@ -628,6 +633,17 @@ struct ToolCard: View {
                 }
                 .font(.callout).foregroundStyle(.secondary).contentShape(Rectangle())
             }.buttonStyle(.plain)
+            ForEach(use?.images ?? [], id: \.self) { path in
+                let url = URL(fileURLWithPath: path)
+                if FileManager.default.fileExists(atPath: path) {
+                    Thumbnail(url: url, side: 1024, fill: false).frame(maxWidth: 420, minHeight: 240, maxHeight: 420)
+                        .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                        .contextMenu { ImageActions(url: url) }
+                        .accessibilityLabel(use?.summary ?? L("つくった画像", "Created image"))
+                } else {
+                    Label(L("画像のファイルがありません", "The image file is gone"), systemImage: "photo").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if open {
                 if let d = use?.diff, !d.isEmpty { DiffText(diff: d) }
                 ScrollView { Text(message.text).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(8) }
@@ -772,12 +788,20 @@ struct ModelsSheet: View {
                 HStack(spacing: 6) {
                     Text(String(format: "%.1f GB", m.gb))
                     if m.kind == .embedding { Text(L("埋め込み・API の /v1/embeddings", "Embedding · API /v1/embeddings")).help(L("文を意味の数の並びにするモデルです。会話には使わず、大きいモデルの隣に置けます。", "Turns text into vectors. Not used for chat; it can stay loaded next to a large model.")) }
+                    if m.kind == .image { Text(L("画像をつくる・使う間だけ読み込む", "Creates images · loaded only while in use")) }
                     if state.isLarge(m) { Text(L("大きいモデル・ほかと並べない", "Large · runs alone")).help(L("Mac のメモリの 40% 以上を使うので、読み込むときはほかのモデルを降ろします。", "Uses 40% or more of your Mac's memory, so other models are unloaded when it loads.")) }
                     if loading { Text(L("読み込み中…", "Loading…")) }
                     else if let s { Text(s.busy ? L("使用中", "In use") : L("読み込み済み", "Loaded")); if s.vision { Image(systemName: "photo").accessibilityLabel(L("画像も読む", "Reads images")) } }
                 }.font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
+            if m.kind == .image { Button(L("つくる…", "Create…")) { state.creating = true; dismiss() }.disabled(!state.fits(m)) }
+            else { controls(m, s, loading) }
+        }
+    }
+
+    @ViewBuilder private func controls(_ m: ModelInfo, _ s: LoadedModel?, _ loading: Bool) -> some View {
+        Group {
             if m.kind == .chat { Menu {
                 Picker(L("読み込み方", "Load as"), selection: Binding(get: { state.visionModes[m.name] ?? .auto }, set: { state.visionModes[m.name] = $0 })) {
                     ForEach(VisionMode.allCases) { Text($0.title).tag($0) }

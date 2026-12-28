@@ -33,7 +33,7 @@ private final class FakeHub: URLProtocol, @unchecked Sendable {
     let session: URLSession = { let c = URLSessionConfiguration.ephemeral; c.protocolClasses = [FakeHub.self]; return URLSession(configuration: c) }()
     func model(_ path: String) -> MediaModel {
         let sha = SHA256.hash(data: FakeHub.body).map { String(format: "%02x", $0) }.joined()
-        return MediaModel(id: "m", license: "MIT", files: [MediaFile(key: "vae_path", url: URL(string: "https://hub.invalid/\(path)")!, name: "a.gguf", bytes: Int64(FakeHub.body.count), sha256: sha)], steps: 4, cfg: 1)
+        return MediaModel(id: "m", license: "MIT", files: [MediaFile(key: "vae_path", url: URL(string: "https://hub.invalid/\(path)")!, name: "a.gguf", bytes: Int64(FakeHub.body.count), sha256: sha)], steps: 4, cfg: 1, memoryGB: 1)
     }
     func file(_ name: String) -> URL { models.appending(path: "media/m/\(name)") }
 

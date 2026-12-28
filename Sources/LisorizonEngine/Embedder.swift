@@ -10,6 +10,8 @@ public enum ModelKind: String, Sendable, Hashable {
     case chat
     /// 文を意味の数の並びにするモデル（POST /v1/embeddings で使う）
     case embedding
+    /// 画像を作るモデル（POST /v1/images/generations で使う。MediaCatalog にあるもの）
+    case image
 
     /// 埋め込みのモデルと見なすのは、次のどれか：
     /// 1. sentence-transformers の形（modules.json・config_sentence_transformers.json・1_Pooling）

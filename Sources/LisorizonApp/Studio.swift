@@ -1,0 +1,146 @@
+import AgentCore
+import AppKit
+import Foundation
+import LisorizonEngine
+import ProtectionCore
+import ServerCore
+
+/// 作った画像 1 枚と、作ったときの頼み。画像の隣に同じ名前の .json で残す
+struct MadeImage: Codable, Identifiable, Sendable, Equatable {
+    var file: String
+    var prompt: String
+    var model: String
+    var width: Int, height: Int, seed: Int
+    var date: Date
+    var id: String { file }
+    var url: URL { Studio.folder.appending(path: file) }
+}
+
+/// 画像をつくる画面の中身。会話の道具も、同じところを通して作る
+@MainActor @Observable final class Studio {
+    enum Size: String, CaseIterable, Identifiable {
+        case square = "1024x1024", landscape = "1152x896", portrait = "896x1152", small = "512x512"
+        var id: String { rawValue }
+        var width: Int { Int(rawValue.split(separator: "x")[0])! }
+        var height: Int { Int(rawValue.split(separator: "x")[1])! }
+    }
+    enum Stage: Equatable { case idle, waiting, preparing, drawing(Int, Int), finishing }
+
+    nonisolated static var folder: URL { Paths.home.appending(path: "media", directoryHint: .isDirectory) }
+
+    var prompt = ""
+    var size = Size.square
+    var count = 1
+    /// 空なら毎回ちがう絵にする
+    var seed = ""
+    var source: URL?
+    private(set) var stage = Stage.idle
+    private(set) var items: [MadeImage] = []
+    var problem: String?
+
+    @ObservationIgnored private let pool: ModelPool
+    @ObservationIgnored private let governor: Governor
+    @ObservationIgnored private var job: Task<Void, Never>?
+
+    init(pool: ModelPool, governor: Governor) { self.pool = pool; self.governor = governor; reload() }
+
+    var working: Bool { stage != .idle }
+    var seedIsValid: Bool { seed.isEmpty || Int(seed).map { (0...Int(Int32.max)).contains($0) } == true }
+    var canStart: Bool { !working && seedIsValid && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && prompt.count <= ImageRequest.maxPrompt }
+
+    func start() {
+        guard canStart else { return }
+        problem = nil
+        var data: Data?
+        if let source {
+            guard let d = try? Data(contentsOf: source), d.count <= ChatRequest.maxImageBytes else {
+                problem = L("元の画像を読めません（20 MB まで）。", "The source image could not be read (20 MB or less).")
+                return
+            }
+            data = d
+        }
+        let r = ImageRequest(prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines), width: size.width, height: size.height, count: count, seed: Int(seed), source: data)
+        job = Task {
+            do { _ = try await make(r) }
+            catch is CancellationError {}
+            catch let e as APIError { problem = e.message }
+            catch { problem = error.localizedDescription }
+        }
+    }
+
+    func cancel() { job?.cancel() }
+    func stop() async { job?.cancel(); await job?.value }
+
+    /// 作って保存する。保護・メモリの上限・順番待ちは会話と同じところ（ModelPool）で効く
+    func make(_ r: ImageRequest) async throws -> [MadeImage] {
+        guard !working else { throw APIError(409, L("ほかの画像を作っています。", "Another image is being made.")) }
+        stage = .waiting
+        defer { stage = .idle }
+        let lease = try await pool.leaseImageMaker(r.model, autoLoad: true)
+        do {
+            let governor = self.governor
+            let name = Date().formatted(.verbatim("\(year: .defaultDigits)\(month: .twoDigits)\(day: .twoDigits)-\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased))\(minute: .twoDigits)\(second: .twoDigits)", timeZone: .current, calendar: Calendar(identifier: .gregorian)))
+            let made = try await lease.maker.make(r, into: Self.folder, name: name, pacer: GovernorPacer(governor), priority: .high) { [weak self] e in
+                guard case .progress(let s, let done, let total) = e else { return }
+                Task { @MainActor in self?.show(s, done, total) }
+            }
+            await pool.release(lease)
+            let new = made.map { MadeImage(file: $0.url.lastPathComponent, prompt: r.prompt, model: lease.maker.name, width: r.width, height: r.height, seed: $0.seed, date: Date()) }
+            for i in new { try? JSONEncoder().encode(i).write(to: Self.note(i), options: .atomic) }
+            items = new + items
+            return new
+        } catch { await pool.release(lease); throw error }
+    }
+
+    private func show(_ s: String, _ done: Int, _ total: Int) {
+        guard working else { return }   // 遅れて届いた知らせで、終わった表示を戻さない
+        if s == "sampling", total > 0 { stage = done < total ? .drawing(done, total) : .finishing }
+        else if case .waiting = stage { stage = .preparing }
+    }
+
+    // MARK: 一覧
+
+    private static func note(_ i: MadeImage) -> URL { i.url.deletingPathExtension().appendingPathExtension("json") }
+
+    func reload() {
+        let files = (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil)) ?? []
+        items = files.filter { $0.pathExtension == "json" }
+            .compactMap { u in (try? Data(contentsOf: u)).flatMap { try? JSONDecoder().decode(MadeImage.self, from: $0) } }
+            .filter { $0.file == ($0.file as NSString).lastPathComponent && FileManager.default.fileExists(atPath: $0.url.path) }
+            .sorted { $0.date > $1.date }
+    }
+
+    /// ゴミ箱に入れる（戻せるように）
+    func delete(_ i: MadeImage) {
+        do {
+            try FileManager.default.trashItem(at: i.url, resultingItemURL: nil)
+            try? FileManager.default.removeItem(at: Self.note(i))
+            items.removeAll { $0.id == i.id }
+        } catch { problem = error.localizedDescription }
+    }
+
+    func reuse(_ i: MadeImage) {
+        prompt = i.prompt; seed = String(i.seed); count = 1
+        if let s = Size(rawValue: "\(i.width)x\(i.height)") { size = s }
+    }
+}
+
+/// 会話の中で画像を作る道具
+struct GenerateImageTool: AgentTool {
+    let studio: Studio
+    // 自分のフォルダに新しい画像を足すだけで、利用者のファイルは変えないので、許可はたずねない
+    let spec = ToolSpec(name: "generate_image",
+                        description: "Make a new picture from a text description and show it to the user in this chat. Use it only when the user asks for a picture. It takes a while.",
+                        parameters: AppTools.schema(["prompt": ("string", "A detailed description of the picture, in English: subject, style, light, composition."),
+                                                     "shape": ("string", "square (default), landscape or portrait.")], required: ["prompt"]),
+                        risk: .read)
+    func summary(_ a: JSON) -> String { L("画像をつくる", "Make an image") + "：\(a["prompt"]?.string ?? "")" }
+    func run(_ a: JSON, _ ctx: ToolContext) async throws -> ToolOutput {
+        guard let p = a["prompt"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty, p.count <= ImageRequest.maxPrompt else { throw ToolError("prompt is required.") }
+        let size: Studio.Size = switch a["shape"]?.string { case "landscape": .landscape; case "portrait": .portrait; default: .square }
+        do {
+            let made = try await studio.make(ImageRequest(prompt: p, width: size.width, height: size.height))
+            return ToolOutput("The picture was made and is already shown to the user. You cannot see it, so do not describe details you are not sure of.", images: made.map(\.url.path))
+        } catch let e as APIError { throw ToolError(e.message) }
+    }
+}

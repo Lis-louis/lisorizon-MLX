@@ -19,6 +19,7 @@ public enum Toolbox {
         Entry(name: "move_file", ja: "ファイルを動かす・名前を変える", en: "Move and rename files", modes: [.chat, .work]),
         Entry(name: "make_folder", ja: "フォルダを作る", en: "Make folders", modes: [.chat, .work]),
         Entry(name: "run_command", ja: "コマンドを動かす（作業モード）", en: "Run commands (work mode)", modes: [.work]),
+        Entry(name: "generate_image", ja: "画像をつくる", en: "Make images", modes: [.chat, .work]),
         Entry(name: "web_search", ja: "Web で調べる", en: "Search the web", modes: [.chat, .work]),
         Entry(name: "web_fetch", ja: "Web のページを読む", en: "Read web pages", modes: [.chat, .work]),
         Entry(name: "remember", ja: "覚えておく", en: "Remember things", modes: [.chat]),
