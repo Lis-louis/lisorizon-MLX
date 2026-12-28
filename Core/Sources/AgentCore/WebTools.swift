@@ -170,6 +170,45 @@ public enum Web {
     }
 }
 
+extension Web {
+    /// ページの文字。役所などのページには Shift_JIS・EUC-JP のものがあるので、書いてある文字コードで読む
+    static func decode(_ d: Data, _ contentType: String) -> String {
+        if let s = String(data: d, encoding: .utf8) { return s }
+        let head = contentType + "\n" + String(decoding: d.prefix(2048), as: UTF8.self)
+        if let r = head.range(of: #"charset\s*=\s*["']?[A-Za-z0-9_\-]+"#, options: [.regularExpression, .caseInsensitive]) {
+            let name = head[r].split(separator: "=", maxSplits: 1)[1].trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+            // 世の中の「Shift_JIS」は、Windows の拡張（CP932）を含むことが多い
+            let cf = ["shift_jis", "shift-jis", "sjis", "x-sjis"].contains(name.lowercased()) ? CFStringEncoding(CFStringEncodings.dosJapanese.rawValue)
+                : CFStringConvertIANACharSetNameToEncoding(name as CFString)
+            if cf != kCFStringEncodingInvalidId, let s = String(data: d, encoding: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(cf))) { return s }
+        }
+        return String(decoding: d, as: UTF8.self)
+    }
+
+    /// ページの、読める文
+    static func page(_ url: URL) async throws -> String {
+        let (d, type) = try await get(url)
+        let body = decode(d, type)
+        let text = type.contains("html") || body.prefix(500).lowercased().contains("<html") ? text(fromHTML: body) : body
+        return String(text.prefix(20_000))
+    }
+
+    /// API からの頼みに答える。アプリの中の道具と同じ設定（切ってあれば断る）・同じ住所の検査を使う
+    public static func answer(_ r: WebRequest, _ cfg: AppConfig.Web) async throws -> JSON {
+        guard cfg.enabled else { throw APIError(403, "web access is turned off in lisorizon settings", code: APIError.webDisabled) }
+        do {
+            switch r {
+            case .search(let q):
+                return .object(["results": .array(try await search(q, cfg).map { .object(["title": .string($0.title), "url": .string($0.url), "snippet": .string($0.snippet)]) })])
+            case .fetch(let s):
+                guard let url = URL(string: s) else { throw APIError(400, "url must be an http(s) address") }
+                guard isPublic(url) else { throw APIError(400, "only public http(s) addresses can be opened") }
+                return .object(["url": .string(s), "text": .string(try await page(url))])
+            }
+        } catch let e as ToolError { throw APIError(502, e.message) } catch is URLError { throw APIError(502, "the site could not be reached") }
+    }
+}
+
 public struct WebSearchTool: AgentTool {
     public init() {}
     public let spec = ToolSpec(name: "web_search", description: "Search the web. Returns titles, addresses and short snippets. Use web_fetch to read a page.",
@@ -194,9 +233,6 @@ public struct WebFetchTool: AgentTool {
     public func summary(_ a: JSON) -> String { AgentRunner.say("Web のページを読む", "Read a web page") + "：" + (a["url"]?.string ?? "") }
     public func run(_ a: JSON, _ ctx: ToolContext) async throws -> ToolOutput {
         guard let s = a["url"]?.string, let url = URL(string: s) else { throw ToolError("url is required.") }
-        let (d, type) = try await Web.get(url)
-        let body = String(decoding: d, as: UTF8.self)
-        let text = type.contains("html") || body.prefix(500).lowercased().contains("<html") ? Web.text(fromHTML: body) : body
-        return ToolOutput(String(text.prefix(20_000)))
+        return ToolOutput(try await Web.page(url))
     }
 }

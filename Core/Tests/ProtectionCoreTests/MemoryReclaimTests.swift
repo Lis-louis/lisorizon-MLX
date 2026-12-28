@@ -30,6 +30,11 @@ import Testing
         for pid: Int32 in [1, 90, 100, 900, me, 501, 950, 960] { #expect(!found.contains(pid), "pid \(pid)") }
         #expect(found == [600, 700, 800])
     }
+    /// 2026-12-28：AI の返事を待つ間に lis Office が後ろに回っても、閉じない
+    @Test func neverClosesLisOffice() {
+        let office = P(pid: 970, name: "lis-office", path: "/Applications/lis Office.app/Contents/MacOS/lis-office", appID: "com.lisorizon.lisoffice", footprintGB: 0.9, isApp: true, idleSeconds: 99_999)
+        #expect(!MemoryReclaim.candidates([office], settings: settings(), selfPID: me).contains { $0.pid == 970 })
+    }
     @Test func registeredFirstThenIdleAppsWithHelpers() {
         let c = MemoryReclaim.candidates(list(), settings: settings(), selfPID: me, pidFiles: ["/run/suzu_voice.pid": 600])
         #expect(c[0].kind == .registered("鈴の声") && abs(c[0].gb - 1.9) < 1e-9)

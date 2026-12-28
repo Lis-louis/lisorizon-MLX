@@ -117,14 +117,17 @@ public enum MemoryReclaim {
     /// OS のアプリの ID のはじまり
     public static let systemAppPrefixes = ["com.apple."]
 
-    /// どの場合も閉じないか（OS のもの・ほかの利用者のもの・前に出ているアプリ・lisorizon 自身と子・守る一覧）
+    /// いつも閉じないアプリ。lisorizon を使う仲間で、AI の返事を待つ間に後ろに回っても、書きかけの文書を開いている
+    public static let family = ["com.lisorizon.lisoffice", "lis-office"]
+
+    /// どの場合も閉じないか（lis Office・OS のもの・ほかの利用者のもの・前に出ているアプリ・lisorizon 自身と子・守る一覧）
     public static func isProtected(_ p: Process, selfPID: Int32, protected: [String]) -> Bool {
         if p.pid <= 1 || p.pid == selfPID || p.parent == selfPID { return true }
         if !p.ownedByUser || p.isFrontmost { return true }
         if p.path.isEmpty { return true }   // 場所が読めないものは、何か分からないので閉じない
         if systemPaths.contains(where: { p.path.lowercased().hasPrefix($0.lowercased()) }) { return true }
         if let id = p.appID, systemAppPrefixes.contains(where: { id.hasPrefix($0) }) { return true }
-        return protected.contains { w in
+        return (protected + family).contains { w in
             !w.isEmpty && (p.appID?.caseInsensitiveCompare(w) == .orderedSame || p.name.caseInsensitiveCompare(w) == .orderedSame
                            || p.displayName?.caseInsensitiveCompare(w) == .orderedSame)
         }
