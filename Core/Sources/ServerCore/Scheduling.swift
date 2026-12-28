@@ -123,6 +123,16 @@ public enum PoolPlanner {
     /// 作業分も含めて測ったメモリ（画像のモデル）を、cost で同じ値に戻る大きさにする（作業分を二重に数えない）
     public static func size(measuredGB: Double) -> Double { measuredGB / overhead }
 
+    /// 本当の空きが shortGB 足りないとき、空けるために降ろすモデル（長く使っていない順に、要る分だけ）。
+    /// 使用中のものと、keepRecentSeconds より最近使ったものは選ばない。全部降ろしても足りなければ、むだに降ろさないよう空を返す
+    public static func makeRoom(shortGB: Double, loaded: [PoolEntry], keepRecentSeconds: Double = 0) -> [String] {
+        var left = shortGB, out: [String] = []
+        for e in loaded.filter({ !$0.busy && $0.idleSeconds >= keepRecentSeconds }).sorted(by: { $0.lastUsed < $1.lastUsed }) where left > 0 {
+            out.append(e.name); left -= cost(e.gb)
+        }
+        return left > 0 ? [] : out
+    }
+
     /// - Parameters:
     ///   - budgetGB: モデルに使ってよいメモリの合計
     ///   - largeGB: これ以上を使う「大きいモデル」は、ほかのモデルと並べて読み込まない（Mac のメモリの 40%）

@@ -334,6 +334,16 @@ public actor ModelPool {
                 // ほかのアプリの頼みでは、メモリのために降ろした直後は、いつもより広い空きを待つ（載せてはすぐ降ろすのをくり返さない）
                 let need = PoolPlanner.cost(info.gb) + PoolPlanner.reserveGB + (fromApp ? margin.extraGB(for: info.gb, now: now) : 0)
                 if var free = policy.available(), need > free + freed {
+                    // 画像は作る間だけの場所なので、使っていないモデルを降ろして空ける（会話のモデルは、次に使うとき読み込み直す）
+                    if info.kind == .image {
+                        let room = PoolPlanner.makeRoom(shortGB: need - free - freed, loaded: entries.filter { !evict.contains($0.name) }, keepRecentSeconds: fromApp ? policy.appKeepSeconds : 0)
+                        if !room.isEmpty {
+                            for e in room { await unload(e, reason: .replaced, detail: "for=\(name)") }
+                            // 空きの数に出るまで少し待ってから、本当の空きで見直す
+                            try await Task.sleep(for: .milliseconds(700))
+                            continue
+                        }
+                    }
                     // 使っていないプログラムを閉じて空けられれば、空いた分で読み込む（1 つの頼みにつき 1 回だけ）
                     if !reclaimed {
                         reclaimed = true

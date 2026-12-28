@@ -217,6 +217,16 @@ import Testing
         let text = try #require((b64["data"] as? [[String: Any]])?.first?["embedding"] as? String)
         #expect(Data(base64Encoded: text)?.count == 8)
     }
+    @Test func makesRoomForImagesByUnloadingIdleModels() {
+        let loaded = [PoolEntry(name: "new", gb: 5, busy: false, lastUsed: 9, idleSeconds: 10), PoolEntry(name: "old", gb: 3, busy: false, lastUsed: 1, idleSeconds: 900),
+                      PoolEntry(name: "busy", gb: 9, busy: true, lastUsed: 0, idleSeconds: 900)]
+        #expect(PoolPlanner.makeRoom(shortGB: 2, loaded: loaded) == ["old"])
+        #expect(PoolPlanner.makeRoom(shortGB: 4, loaded: loaded) == ["old", "new"])
+        #expect(PoolPlanner.makeRoom(shortGB: 10, loaded: loaded) == [])
+        #expect(PoolPlanner.makeRoom(shortGB: 4, loaded: loaded, keepRecentSeconds: 120) == [])
+        #expect(PoolPlanner.makeRoom(shortGB: 2, loaded: []) == [])
+    }
+
     @Test func recentlyUsedModelsAreNotSwappedOut() {
         let recent = PoolEntry(name: "a", gb: 11, busy: false, lastUsed: 1, idleSeconds: 30)
         #expect(PoolPlanner.plan(want: "b", wantGB: 11, loaded: [recent], budgetGB: 18, keepRecentSeconds: 120) == .tooSoon(90))
