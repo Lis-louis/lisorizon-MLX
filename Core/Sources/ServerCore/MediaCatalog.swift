@@ -24,7 +24,7 @@ public struct MediaModel: Sendable, Equatable, Identifiable {
     public var files: [MediaFile]
     public var steps: Int
     public var cfg: Double
-    /// 作っている間に使う最大のメモリ（GB）。ファイルの合計ではなく、測った値
+    /// 作っている間に使う最大のメモリ（GB）。ファイルの合計ではなく、測った値（M6 で 1024²・元の画像ありのとき 5.1）
     public var memoryGB: Double
     public init(id: String, license: String, files: [MediaFile], steps: Int, cfg: Double, memoryGB: Double) {
         self.memoryGB = memoryGB; self.id = id; self.license = license; self.files = files; self.steps = steps; self.cfg = cfg
@@ -58,7 +58,7 @@ public enum MediaCatalog {
                       name: "Qwen3-4B-Q4_K_M.gguf", bytes: 2_497_281_312, sha256: "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a"),
             MediaFile(key: "vae_path", repo: "black-forest-labs/FLUX.2-small-decoder", revision: "a3efc24f613ef42d9428af62fdbd6f5fd8856c4a",
                       name: "full_encoder_small_decoder.safetensors", bytes: 249_519_092, sha256: "ea4273f02d1fafbf8e1d1c2cf6018ed8748652eb0bf34f2dd91171f16f15ab62"),
-        ], steps: 4, cfg: 1, memoryGB: 8),
+        ], steps: 4, cfg: 1, memoryGB: 5.2),
     ]
     public static func model(_ id: String) -> MediaModel? { models.first { $0.id == id } }
 }

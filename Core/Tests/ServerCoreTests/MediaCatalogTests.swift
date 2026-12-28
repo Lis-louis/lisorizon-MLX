@@ -48,6 +48,10 @@ private final class FakeHub: URLProtocol, @unchecked Sendable {
         }
     }
 
+    @Test func measuredMemoryIsCountedOnce() {
+        for m in MediaCatalog.models { #expect(abs(PoolPlanner.cost(PoolPlanner.size(measuredGB: m.memoryGB)) - m.memoryGB) < 0.001) }
+    }
+
     @Test func downloadsAndInstalls() async throws {
         defer { try? FileManager.default.removeItem(at: models) }
         let m = model("ok")

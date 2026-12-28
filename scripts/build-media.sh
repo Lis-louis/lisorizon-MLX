@@ -12,8 +12,8 @@ CMAKE=${CMAKE:-$(command -v cmake || true)}
 [[ "$(git -C "$S" rev-parse HEAD)" == "$COMMIT" ]] || { echo "error: $S is not at $COMMIT"; exit 1; }
 "$CMAKE" -S media -B build/media -DCMAKE_BUILD_TYPE=Release -DSDCPP_DIR="$PWD/$S" -DSD_METAL=ON \
   -DSD_WEBP=OFF -DSD_WEBM=OFF -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF \
-  -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_OSX_ARCHITECTURES=arm64 > build/media-configure.log
-"$CMAKE" --build build/media --target lisorizon-media -j 8 > build/media-build.log
+  -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DCMAKE_OSX_ARCHITECTURES=arm64 > build/media-configure.log 2>&1 || { tail -20 build/media-configure.log; exit 1; }
+"$CMAKE" --build build/media --target lisorizon-media -j 8 > build/media-build.log 2>&1 || { tail -20 build/media-build.log; exit 1; }
 strip -x build/media/lisorizon-media
 # macOS に入っている部品だけを使っているか
 if otool -L build/media/lisorizon-media | tail -n +2 | grep -vE '^\s*(/usr/lib/|/System/)'; then echo "error: unexpected library"; exit 1; fi

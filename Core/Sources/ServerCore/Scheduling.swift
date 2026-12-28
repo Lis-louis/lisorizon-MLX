@@ -120,6 +120,8 @@ public enum PoolPlanner {
     public static let reserveGB = 2.0
 
     public static func cost(_ gb: Double) -> Double { gb * overhead }
+    /// 作業分も含めて測ったメモリ（画像のモデル）を、cost で同じ値に戻る大きさにする（作業分を二重に数えない）
+    public static func size(measuredGB: Double) -> Double { measuredGB / overhead }
 
     /// - Parameters:
     ///   - budgetGB: モデルに使ってよいメモリの合計

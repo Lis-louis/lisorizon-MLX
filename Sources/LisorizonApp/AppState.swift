@@ -781,7 +781,7 @@ enum ModelScanner {
             level = Array(next.prefix(500))
         }
         // 画像のモデルは、部品が全部そろっているものだけ
-        found += MediaCatalog.models.filter { $0.isInstalled(in: folder) }.map { ModelInfo(name: $0.id, url: $0.directory(in: folder), gb: $0.memoryGB, kind: .image) }
+        found += MediaCatalog.models.filter { $0.isInstalled(in: folder) }.map { ModelInfo(name: $0.id, url: $0.directory(in: folder), gb: PoolPlanner.size(measuredGB: $0.memoryGB), kind: .image) }
         // 同じ名前は最初の 1 つだけ（名前で選ぶため）
         var seen = Set<String>()
         return found.sorted { $0.url.path < $1.url.path }.filter { seen.insert($0.name).inserted }.sorted { $0.name < $1.name }

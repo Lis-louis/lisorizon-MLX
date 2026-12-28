@@ -786,7 +786,7 @@ struct ModelsSheet: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(m.name).lineLimit(1).truncationMode(.middle).help(m.name)
                 HStack(spacing: 6) {
-                    Text(String(format: "%.1f GB", m.gb))
+                    Text(String(format: "%.1f GB", m.kind == .image ? PoolPlanner.cost(m.gb) : m.gb))
                     if m.kind == .embedding { Text(L("埋め込み・API の /v1/embeddings", "Embedding · API /v1/embeddings")).help(L("文を意味の数の並びにするモデルです。会話には使わず、大きいモデルの隣に置けます。", "Turns text into vectors. Not used for chat; it can stay loaded next to a large model.")) }
                     if m.kind == .image { Text(L("画像をつくる・使う間だけ読み込む", "Creates images · loaded only while in use")) }
                     if state.isLarge(m) { Text(L("大きいモデル・ほかと並べない", "Large · runs alone")).help(L("Mac のメモリの 40% 以上を使うので、読み込むときはほかのモデルを降ろします。", "Uses 40% or more of your Mac's memory, so other models are unloaded when it loads.")) }

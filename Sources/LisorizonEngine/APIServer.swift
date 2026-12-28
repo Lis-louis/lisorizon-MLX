@@ -223,7 +223,7 @@ public final class APIServer: @unchecked Sendable {
         var models: [JSON] = []
         for m in await pool.models {
             let l = loaded.first { $0.name == m.name }
-            models.append(.object(["id": .string(m.name), "kind": .string(m.kind.rawValue), "size_gb": .double((m.gb * 10).rounded() / 10), "fits": .bool(await pool.fits(m)),
+            models.append(.object(["id": .string(m.name), "kind": .string(m.kind.rawValue), "size_gb": .double(((m.kind == .image ? PoolPlanner.cost(m.gb) : m.gb) * 10).rounded() / 10), "fits": .bool(await pool.fits(m)),
                                    "state": .string(l == nil ? "not_loaded" : l!.loading ? "loading" : l!.busy ? "busy" : "loaded"),
                                    "vision": .bool(l?.vision ?? false),
                                    "context": .object(["chat": .int(await pool.contextLimit(m.name, task: .chat)),
