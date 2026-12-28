@@ -241,9 +241,14 @@ public actor ModelPool {
     /// 学習のための場所を取る。needGB：学習中に使う最大のメモリの見込み。大きければ、ほかのモデルは先に降ろす
     public func leaseTraining(_ base: String, needGB: Double) async throws -> TrainingLease {
         guard let info = catalog.first(where: { $0.name == base }), info.kind == .chat, info.adapter == nil else { throw APIError(404, "model '\(base)' was not found") }
-        let name = "training:" + base
+        return try await leaseTraining(name: "training:" + base, url: info.url, needGB: needGB)
+    }
+    /// 画像の絵柄の学習のための場所を取る。parts：学習に使う部品のフォルダ
+    public func leaseStyleTraining(_ parts: URL, needGB: Double) async throws -> TrainingLease { try await leaseTraining(name: "training:style", url: parts, needGB: needGB) }
+
+    private func leaseTraining(name: String, url: URL, needGB: Double) async throws -> TrainingLease {
         guard slots[name] == nil else { throw APIError(409, "another training is running") }
-        temporary = ModelInfo(name: name, url: info.url, gb: PoolPlanner.size(measuredGB: needGB), kind: .training)
+        temporary = ModelInfo(name: name, url: url, gb: PoolPlanner.size(measuredGB: needGB), kind: .training)
         defer { temporary = nil }
         try await loadInTurn(name, fromApp: false, owner: nil)
         guard var slot = slots[name], let runner = slot.trainer else { throw APIError(503, "the training could not start", code: APIError.memoryLow) }

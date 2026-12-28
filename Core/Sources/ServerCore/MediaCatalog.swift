@@ -19,7 +19,11 @@ public struct MediaFile: Sendable, Equatable {
 
 /// 画像を作るモデル（部品の組み合わせ）
 public struct MediaModel: Sendable, Equatable, Identifiable {
-    public enum Kind: Sendable { case image, video }
+    public enum Kind: Sendable {
+        case image, video
+        /// 画像の絵柄の学習にだけ使う部品（モデルの一覧には出さない）
+        case style
+    }
     public var id: String
     public var kind: Kind
     public var license: String
@@ -75,7 +79,23 @@ public enum MediaCatalog {
             MediaFile(key: "taesd_path", url: URL(string: "https://raw.githubusercontent.com/madebyollin/taehv/9055eee0391548d1787938d040a161cbe396bf98/safetensors/taew2_2.safetensors")!,
                       name: "taew2_2.safetensors", bytes: 22_848_048, sha256: "b84609b2a133d48434bd9636bfcb44bf05168dc436e2d3cecf26256faa1f5325"),
         ], steps: 3, cfg: 1, memoryGB: 5.7, kind: .video, method: "lcm", sigmas: [1, 0.757, 0.522, 0]),
+        // 絵柄の学習用。少ない回数で作れるようにする前の版で学び、できた絵柄は上の FLUX.2-klein-4B で使う
+        MediaModel(id: "FLUX.2-klein-base-4B", license: "Apache-2.0", files: [
+            MediaFile(key: "transformer", url: huggingFace("black-forest-labs/FLUX.2-klein-base-4B", "a3b4f4849157f664bdbc776fd7453c2783562f4d", "transformer/diffusion_pytorch_model.safetensors"),
+                      name: "transformer.safetensors", bytes: 7_751_109_744, sha256: "e109674697ffa1a3983126e32512f5428a9442bd8df59f9c95566ee90a473bb6"),
+            MediaFile(key: "vae", url: huggingFace("black-forest-labs/FLUX.2-klein-base-4B", "a3b4f4849157f664bdbc776fd7453c2783562f4d", "vae/diffusion_pytorch_model.safetensors"),
+                      name: "vae.safetensors", bytes: 168_120_878, sha256: "ca70d2202afe6415bdbcb8793ba8cd99fd159cfe6192381504d6c4d3036e0f04"),
+            MediaFile(key: "text/config.json", url: huggingFace("lmstudio-community/Qwen3-4B-MLX-4bit", "480ec45ecf06ae3c061e4ef11345d05c7fdb02f1", "config.json"),
+                      name: "text/config.json", bytes: 937, sha256: "b5efdcf3b0035a3638e7228dad4d85f5c4a23f156eb7cdb0b44c8366a5d34d9b"),
+            MediaFile(key: "text/model.safetensors", url: huggingFace("lmstudio-community/Qwen3-4B-MLX-4bit", "480ec45ecf06ae3c061e4ef11345d05c7fdb02f1", "model.safetensors"),
+                      name: "text/model.safetensors", bytes: 2_263_022_417, sha256: "365a6fff57490ca4e89e354c3295b7f2f60ac3fcb0a8a3fa06e21b80bb4d19ca"),
+            MediaFile(key: "text/tokenizer.json", url: huggingFace("lmstudio-community/Qwen3-4B-MLX-4bit", "480ec45ecf06ae3c061e4ef11345d05c7fdb02f1", "tokenizer.json"),
+                      name: "text/tokenizer.json", bytes: 11_422_654, sha256: "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"),
+            MediaFile(key: "text/tokenizer_config.json", url: huggingFace("lmstudio-community/Qwen3-4B-MLX-4bit", "480ec45ecf06ae3c061e4ef11345d05c7fdb02f1", "tokenizer_config.json"),
+                      name: "text/tokenizer_config.json", bytes: 10_219, sha256: "8e7dd4250db58b2a29792562d727b2715dc0fe79a94b446caa4c07db39eceba6"),
+        ], steps: 0, cfg: 1, memoryGB: StylePlan.memoryGB, kind: .style),
     ]
+    private static func huggingFace(_ repo: String, _ revision: String, _ path: String) -> URL { URL(string: "https://huggingface.co/\(repo)/resolve/\(revision)/\(path)")! }
     public static func models(_ kind: MediaModel.Kind) -> [MediaModel] { models.filter { $0.kind == kind } }
     public static func model(_ id: String) -> MediaModel? { models.first { $0.id == id } }
 }
@@ -94,6 +114,7 @@ public enum MediaDownloader {
                              progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws {
         let fm = FileManager.default, dir = model.directory(in: models)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        for f in model.files where f.name.contains("/") { try fm.createDirectory(at: dir.appending(path: f.name).deletingLastPathComponent(), withIntermediateDirectories: true) }
         func part(_ f: MediaFile) -> URL { dir.appending(path: f.name + ".part") }
         let missing = model.files.filter { size(dir.appending(path: $0.name)) != $0.bytes }
         var done = model.bytes - missing.reduce(0) { $0 + $1.bytes }

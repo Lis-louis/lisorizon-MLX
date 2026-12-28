@@ -11,7 +11,11 @@ public struct ImageRequest: Sendable, Equatable {
     public var seed: Int?
     /// 元にする画像（data: URL から取り出した中身）
     public var source: Data?
+    /// 学習した絵柄の名前と強さ（1 が学習したまま）
+    public var style: String?
+    public var styleStrength = 1.0
 
+    public static let strengths = 0.0...2.0
     public static let defaultSide = 1024
     public static let sides = 256...1536
     /// 縦横の画素の合計の上限（計算とメモリが急に増えるのを防ぐ）
@@ -59,6 +63,15 @@ public struct ImageRequest: Sendable, Equatable {
         if let f = body["output_format"], f.string != "png" { throw APIError(400, "output_format supports only png") }
         if let s = body["stream"], s != .bool(false) { throw APIError(400, "stream is not supported for images") }
         source = try body["image"].map { try ChatRequest.image($0.string) }
+        if let v = body["style"] {
+            guard let s = v.string, !s.isEmpty, s.count <= 40 else { throw APIError(400, "style must be the name of a trained style") }
+            style = s
+        }
+        if let v = body["style_strength"] {
+            let n: Double? = switch v { case .double(let d): d; case .int(let i): Double(i); default: nil }
+            guard let n, Self.strengths.contains(n) else { throw APIError(400, "style_strength must be a number from 0 to 2") }
+            styleStrength = n
+        }
     }
 }
 
@@ -124,6 +137,8 @@ public struct MediaJob: Sendable, Equatable {
     public var name: String
     /// 元の画像のファイル
     public var source: URL?
+    /// 使う絵柄のファイル
+    public var style: URL?
 
     public init(request: ImageRequest, model: [String: String], steps: Int, cfg: Double, seed: Int, folder: URL, name: String, source: URL? = nil, video: Video? = nil) {
         self.video = video; self.request = request; self.model = model; self.steps = steps; self.cfg = cfg; self.seed = seed
@@ -140,6 +155,7 @@ public struct MediaJob: Sendable, Equatable {
             o["frames"] = .int(video.frames); o["fps"] = .int(video.fps); o["method"] = .string(video.method); o["sigmas"] = .array(video.sigmas.map { .double($0) })
         }
         if let source { o["source"] = .string(source.path) }
+        if let style { o["styles"] = .array([.object(["path": .string(style.path), "scale": .double(request.styleStrength)])]) }
         return JSON.object(o).text
     }
 }

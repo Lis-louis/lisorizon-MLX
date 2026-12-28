@@ -199,12 +199,18 @@ public final class TrainingRunner: Sendable {
 
     /// limitGB：見込みを大きく超えたら止める
     public func run(_ job: TrainingJob, limitGB: Double, pacer: any Pacer, progress: @escaping @Sendable (MediaEvent) -> Void) async throws {
+        try await run(line: job.line, what: "train the model", limitGB: limitGB, pacer: pacer, progress: progress)
+    }
+    public func run(_ job: StyleJob, limitGB: Double, pacer: any Pacer, progress: @escaping @Sendable (MediaEvent) -> Void) async throws {
+        try await run(line: job.line, what: "train the style", limitGB: limitGB, pacer: pacer, progress: progress)
+    }
+    private func run(line: String, what: String, limitGB: Double, pacer: any Pacer, progress: @escaping @Sendable (MediaEvent) -> Void) async throws {
         guard let helper = Self.bundledHelper else { throw APIError(500, "the training helper is missing from this app") }
         let t = Task { [turn] in
             try await turn.enter(.low, owner: "training")
             do {
                 // できたファイルは job.output に置かれる。取り消しても、途中の控えは残る
-                _ = try await MediaRunner.run(helper: helper, line: job.line, what: "train the model", limitGB: limitGB,
+                _ = try await MediaRunner.run(helper: helper, line: line, what: what, limitGB: limitGB,
                                               rest: { w, cancelled in pacer.rest(afterWork: w, cancelled: cancelled) }, progress: progress)
                 await turn.leave()
             } catch { await turn.leave(); throw error }

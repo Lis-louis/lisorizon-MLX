@@ -104,6 +104,16 @@ struct CreateView: View {
             Text(L("小さい・速い", "Small, faster")).tag(Studio.Size.small)
         }.fixedSize()
         Stepper(value: $studio.count, in: 1...ImageRequest.maxCount) { Text(L("\(studio.count) 枚", studio.count == 1 ? "1 image" : "\(studio.count) images")).monospacedDigit() }.fixedSize()
+        if !state.styles.styles.isEmpty {
+            Picker(L("絵柄", "Style"), selection: $studio.style) {
+                Text(L("絵柄なし", "No style")).tag(String?.none)
+                ForEach(state.styles.styles, id: \.info.name) { Text($0.info.name).tag(String?.some($0.info.name)) }
+            }.fixedSize()
+            if studio.style != nil {
+                Slider(value: $studio.styleStrength, in: 0.2...1.6, step: 0.1) { Text(L("強さ", "Strength")) }.frame(width: 130)
+                    .help(L("絵柄の強さ：\(String(format: "%.1f", studio.styleStrength))（1 が学習したまま）", "Style strength: \(String(format: "%.1f", studio.styleStrength)) (1 is as trained)"))
+            }
+        }
         seedField
         sourceButton
     }
@@ -200,7 +210,7 @@ private struct ImageSheet: View {
                 .frame(minWidth: 480, maxWidth: 760, minHeight: 400, maxHeight: 620)
             Text(item.prompt).font(.callout).textSelection(.enabled).lineLimit(4).frame(maxWidth: 700)
             HStack {
-                Text("\(item.width) × \(item.height) · " + L("種", "seed") + " \(String(item.seed)) · \(item.model)").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Text("\(item.width) × \(item.height) · " + L("種", "seed") + " \(String(item.seed)) · \(item.model)" + (item.style.map { " · " + $0 } ?? "")).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                 Spacer()
                 ImageActions(url: item.url)
                 Button(L("閉じる", "Close")) { dismiss() }.keyboardShortcut(.defaultAction)

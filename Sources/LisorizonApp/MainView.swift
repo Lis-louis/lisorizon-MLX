@@ -146,8 +146,7 @@ struct MainView: View {
 
     /// モデルを選ぶ。読み込んだものだけを並べ、管理は別の窓で行う
     private var modelMenu: some View {
-        let others = Set(state.models.filter { $0.kind != .chat }.map(\.name))
-        let ready = state.loaded.filter { !$0.loading && !others.contains($0.name) }
+        let ready = state.chatReady
         let name = state.loadingName.map { L("\($0) を読み込み中…", "Loading \($0)…") } ?? state.chatModel ?? L("モデルを選ぶ", "Choose a Model")
         return Menu {
             if !ready.isEmpty {

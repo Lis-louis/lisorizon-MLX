@@ -11,6 +11,7 @@ struct TrainView: View {
     @Bindable var desk: TrainingDesk
     @State private var choosingFile = false
     @State private var choosingChats = false
+    @AppStorage("trainPictures") private var pictures = false
 
     init(state: AppState) { self.state = state; desk = state.training }
 
@@ -19,6 +20,22 @@ struct TrainView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                Picker(L("覚えさせるもの", "What to teach"), selection: $pictures) {
+                    Text(L("会話の答え方", "Chat answers")).tag(false)
+                    Text(L("画像の絵柄", "Image style")).tag(true)
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                if pictures { StyleView(state: state) } else { chat }
+            }
+            .frame(maxWidth: 820).padding(28).frame(maxWidth: .infinity)
+        }
+        .background(Look.canvas)
+        .navigationTitle(L("学習", "Training")).navigationSubtitle("")
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.json, .plainText, .data], allowsMultipleSelection: true) { if case .success(let u) = $0 { for f in u { desk.add(file: f) } } }
+        .sheet(isPresented: $choosingChats) { ChatPicker(state: state) { desk.add(conversations: $0) } }
+        .onAppear { if desk.base == nil { desk.base = (bases.filter { desk.needGB($0) <= state.budgetGB }.min { $0.gb < $1.gb })?.name } }
+    }
+
+    @ViewBuilder private var chat: some View {
                 Text(L("答え方の例を渡すと、話し方・答え方をモデルに覚えさせられます。元のモデルは変えず、小さな追加分として保存します。材料も結果も、この Mac の外へは送りません。事実や資料の中身を答えさせたいときは、学習よりも設定の「資料」が向いています。",
                        "Give examples of how to answer, and the model learns that style. The original model stays unchanged; the result is saved as a small add-on. Nothing leaves this Mac. To answer from facts or documents, use Settings › Library instead."))
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -29,14 +46,6 @@ struct TrainView: View {
                     box { settings }
                 }
                 if !desk.adapters.isEmpty { box { made } }
-            }
-            .frame(maxWidth: 820).padding(28).frame(maxWidth: .infinity)
-        }
-        .background(Look.canvas)
-        .navigationTitle(L("学習", "Training")).navigationSubtitle("")
-        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.json, .plainText, .data], allowsMultipleSelection: true) { if case .success(let u) = $0 { for f in u { desk.add(file: f) } } }
-        .sheet(isPresented: $choosingChats) { ChatPicker(state: state) { desk.add(conversations: $0) } }
-        .onAppear { if desk.base == nil { desk.base = (bases.filter { desk.needGB($0) <= state.budgetGB }.min { $0.gb < $1.gb })?.name } }
     }
 
     private func box(@ViewBuilder _ content: () -> some View) -> some View {

@@ -10,6 +10,7 @@ let package = Package(
         .package(path: "Core"),
         .package(url: "https://github.com/ml-explore/mlx-swift-lm", exact: "3.32.3", traits: []),
         .package(url: "https://github.com/huggingface/swift-transformers", exact: "1.3.5"),
+        .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.32.3"),
     ],
     targets: [
         .target(name: "LisorizonEngine", dependencies: [
@@ -36,7 +37,14 @@ let package = Package(
             .product(name: "ServerCore", package: "Core"),
         ]),
         // 会話の学習（LoRA）をする補助プログラム。アプリの中に入れ、学習のときだけ動く
-        .executableTarget(name: "lisorizon-train", dependencies: ["LisorizonEngine", .product(name: "ServerCore", package: "Core")]),
+        .executableTarget(name: "lisorizon-train", dependencies: ["LisorizonEngine", "FluxParts", .product(name: "ServerCore", package: "Core"),
+                                                              .product(name: "MLXOptimizers", package: "mlx-swift"), .product(name: "Tokenizers", package: "swift-transformers")]),
+        // 画像の絵柄の学習に使う部品（flux-2-swift-mlx から必要なところだけ。MIT、Sources/FluxParts/LICENSE）
+        .target(name: "FluxParts", dependencies: [
+            .product(name: "MLX", package: "mlx-swift"), .product(name: "MLXNN", package: "mlx-swift"),
+            .product(name: "MLXFast", package: "mlx-swift"), .product(name: "MLXRandom", package: "mlx-swift"),
+            .product(name: "Tokenizers", package: "swift-transformers"),
+        ], exclude: ["LICENSE"], swiftSettings: [.swiftLanguageMode(.v5)]),
         .executableTarget(name: "lisorizon-bench", dependencies: [
             "LisorizonEngine",
             .product(name: "ProtectionCore", package: "Core"),

@@ -14,6 +14,8 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
     var date: Date
     /// 動画の長さ（秒）。画像なら nil
     var seconds: Int?
+    /// 使った絵柄
+    var style: String?
     var id: String { file }
     var url: URL { Studio.folder.appending(path: file) }
 }
@@ -45,6 +47,9 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
     /// 空なら毎回ちがう絵にする
     var seed = ""
     var source: URL?
+    /// 学習した絵柄（画像だけ）
+    var style: String?
+    var styleStrength = 1.0
     private(set) var stage = Stage.idle
     private(set) var items: [MadeImage] = []
     var problem: String?
@@ -81,7 +86,8 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
             run { _ = try await self.makeVideo(r) }
             return
         }
-        let r = ImageRequest(prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines), width: size.width, height: size.height, count: count, seed: Int(seed), source: data)
+        var r = ImageRequest(prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines), width: size.width, height: size.height, count: count, seed: Int(seed), source: data)
+        r.style = style; r.styleStrength = styleStrength
         run { _ = try await self.make(r) }
     }
 
@@ -101,7 +107,7 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
     func make(_ r: ImageRequest) async throws -> [MadeImage] {
         try await using(.image, r.model) { maker, name, pacer, tell in
             let made = try await maker.make(r, into: Self.folder, name: name, pacer: pacer, priority: .high, progress: tell)
-            return made.map { MadeImage(file: $0.url.lastPathComponent, prompt: r.prompt, model: maker.name, width: r.width, height: r.height, seed: $0.seed, date: Date()) }
+            return made.map { MadeImage(file: $0.url.lastPathComponent, prompt: r.prompt, model: maker.name, width: r.width, height: r.height, seed: $0.seed, date: Date(), style: r.style) }
         }
     }
 
@@ -161,6 +167,8 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
 
     func reuse(_ i: MadeImage) {
         prompt = i.prompt; seed = String(i.seed); count = 1
+        // 消した絵柄は選ばない
+        style = i.style.flatMap { s in StyleInfo.all(in: ImageMaker.styles).contains { $0.info.name == s } ? s : nil }
         mode = i.seconds == nil ? .image : .video
         if let s = Size(rawValue: "\(i.width)x\(i.height)") { size = s }
         if let n = i.seconds { seconds = n; if let s = Shape(rawValue: "\(i.width)x\(i.height)") { shape = s } }
@@ -171,17 +179,25 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
 struct GenerateImageTool: AgentTool {
     let studio: Studio
     // 自分のフォルダに新しい画像を足すだけで、利用者のファイルは変えないので、許可はたずねない
-    let spec = ToolSpec(name: "generate_image",
+    let spec: ToolSpec
+    init(studio: Studio, styles: [String]) {
+        self.studio = studio
+        var fields = ["prompt": ("string", "A detailed description of the picture, in English: subject, style, light, composition."),
+                      "shape": ("string", "square (default), landscape or portrait.")]
+        // 学習した絵柄があるときだけ
+        if !styles.isEmpty { fields["style"] = ("string", "A style the user trained. Use it only when the user asks for it by name. One of: " + styles.prefix(20).joined(separator: ", ")) }
+        spec = ToolSpec(name: "generate_image",
                         description: "Make a new picture from a text description and show it to the user in this chat. Use it only when the user asks for a picture. It takes a while.",
-                        parameters: AppTools.schema(["prompt": ("string", "A detailed description of the picture, in English: subject, style, light, composition."),
-                                                     "shape": ("string", "square (default), landscape or portrait.")], required: ["prompt"]),
-                        risk: .read)
+                        parameters: AppTools.schema(fields, required: ["prompt"]), risk: .read)
+    }
     func summary(_ a: JSON) -> String { L("画像をつくる", "Make an image") + "：\(a["prompt"]?.string ?? "")" }
     func run(_ a: JSON, _ ctx: ToolContext) async throws -> ToolOutput {
         guard let p = a["prompt"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty, p.count <= ImageRequest.maxPrompt else { throw ToolError("prompt is required.") }
         let size: Studio.Size = switch a["shape"]?.string { case "landscape": .landscape; case "portrait": .portrait; default: .square }
         do {
-            let made = try await studio.make(ImageRequest(prompt: p, width: size.width, height: size.height))
+            var r = ImageRequest(prompt: p, width: size.width, height: size.height)
+            if let s = a["style"]?.string, !s.isEmpty { r.style = s }
+            let made = try await studio.make(r)
             return ToolOutput("The picture was made and is already shown to the user. You cannot see it, so do not describe details you are not sure of.", images: made.map(\.url.path))
         } catch let e as APIError { throw ToolError(e.message) }
     }

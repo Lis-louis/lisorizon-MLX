@@ -139,6 +139,7 @@ struct PendingApproval: Identifiable {
     let studio: Studio
     let library: LibraryKeeper
     let training: TrainingDesk
+    let styles: StyleDesk
     /// 右側に出す画面
     enum Page { case chat, create, train }
     var page = Page.chat
@@ -160,6 +161,7 @@ struct PendingApproval: Identifiable {
         studio = Studio(pool: pool, governor: governor)
         library = LibraryKeeper(pool: pool, governor: governor)
         training = TrainingDesk(pool: pool, governor: governor)
+        styles = StyleDesk(pool: pool, governor: governor)
         modelLog.write("start version=\(Self.version) hidden=\(hidden)")
         cliKey = CLIToken.key()
         keys = Self.loadKeys()
@@ -277,14 +279,18 @@ struct PendingApproval: Identifiable {
         Task { await pool.setPolicy(policy) }
     }
 
+    /// 読み込んである会話のモデル。埋め込み・画像・動画のモデルと、学習の間だけの場所は入らない
+    var chatReady: [LoadedModel] {
+        let chat = Set(models.filter { $0.kind == .chat }.map(\.name))
+        return loaded.filter { !$0.loading && chat.contains($0.name) }
+    }
+
     private func tick() async {
         (decision, reading) = governor.status
         loaded = await pool.loaded
         waiting = await pool.gate.waitingCount
         if Date().timeIntervalSince(lastScheduleCheck) >= 20 { lastScheduleCheck = Date(); checkSchedules() }
-        // 埋め込みと画像のモデルは会話に使わない
-        let others = Set(models.filter { $0.kind != .chat }.map(\.name))
-        let ready = loaded.filter { !$0.loading && !others.contains($0.name) }.map(\.name)
+        let ready = chatReady.map(\.name)
         // しばらく使わずに降ろしたモデルは、選んだままにする（次に送ると読み込み直す）。フォルダから消えたときだけ外す
         if let c = chatModel, !models.contains(where: { $0.name == c }), !generating { chatModel = nil }
         if chatModel == nil { chatModel = ready.contains(config.chat.model ?? "") ? config.chat.model : ready.first }
@@ -516,7 +522,7 @@ struct PendingApproval: Identifiable {
 
     /// アプリだけの道具。画像・動画の道具はそのモデルがあるとき、資料の道具はフォルダを足したときだけ
     var appTools: [any AgentTool] {
-        AppTools.all + (models.contains { $0.kind == .image } ? [GenerateImageTool(studio: studio)] : [])
+        AppTools.all + (models.contains { $0.kind == .image } ? [GenerateImageTool(studio: studio, styles: styles.styles.map(\.info.name))] : [])
             + (models.contains { $0.kind == .video } ? [GenerateVideoTool(studio: studio)] : [])
             + (config.library.folders.isEmpty ? [] : [SearchLibraryTool { [library, folders = config.library.folders] in try await library.find($0, in: folders) }])
     }
@@ -752,6 +758,7 @@ struct PendingApproval: Identifiable {
         await studio.stop()
         await library.stop()
         await training.stop()
+        await styles.stop()
         await mcp.stopAll()
         while loadingName != nil { try? await Task.sleep(for: .milliseconds(100)) }
         await unloadAll()
@@ -801,7 +808,7 @@ enum ModelScanner {
             level = Array(next.prefix(500))
         }
         // 画像と動画のモデルは、部品が全部そろっているものだけ
-        found += MediaCatalog.models.filter { $0.isInstalled(in: folder) }.map { ModelInfo(name: $0.id, url: $0.directory(in: folder), gb: PoolPlanner.size(measuredGB: $0.memoryGB), kind: $0.kind == .video ? .video : .image) }
+        found += MediaCatalog.models.filter { $0.kind != .style && $0.isInstalled(in: folder) }.map { ModelInfo(name: $0.id, url: $0.directory(in: folder), gb: PoolPlanner.size(measuredGB: $0.memoryGB), kind: $0.kind == .video ? .video : .image) }
         // 学習した追加分：元のモデルがあり、学習したときから変わっていないものだけ
         for (a, dir) in AdapterInfo.all(in: TrainingDesk.folder) {
             guard let b = found.first(where: { $0.name == a.base && $0.kind == .chat }), AdapterInfo.fingerprint(b.url) == a.fingerprint else { continue }

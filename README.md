@@ -31,6 +31,7 @@
 - **Create images and short videos**: make images from text, change an image you have, or make a short silent clip, entirely on your Mac. From its own screen, in a chat, or over the API.
 - **Answer from your documents**: choose folders, and the AI finds the matching passages and names the file they came from.
 - **Teach a style**: train a small add-on (LoRA) from example answers. The original model stays unchanged.
+- **Teach an image style**: give images in one style, then create new images in it.
 - **Export and voice**: export a chat as Markdown; type with macOS Dictation.
 - **Conversation length that fits your memory**: the limit comes from your memory and the model, and grows for work. Near the limit, earlier messages are summarized.
 - **CLI**: use `lisorizon` in Terminal to chat, work, and manage models. It goes through the app's API, so protection still applies.
@@ -137,6 +138,17 @@ Click **Training** in the sidebar, add examples, choose a base model and click *
 - The app sets aside some examples to check progress, stops when the result gets worse, and keeps the best point. If it is interrupted, you can continue later.
 - Compare answers before and after, then click **Use**. The result appears in your models as `model+name`. A model that also reads images reads text only when used this way.
 - Examples and results never leave your Mac. The trained model may repeat what is in the examples, so leave out personal information.
+
+### Teaching an image style
+
+Choose **Image style** at the top of **Training**. The first time, download the training parts ([FLUX.2 klein base 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-base-4B) and Qwen3 4B, 10.2 GB in total, Apache-2.0). Creating images also needs FLUX.2 klein 4B.
+
+- Add 5 to 100 images in one style (10 to 20 work well) and describe briefly, in English, what each one shows. A `.txt` with the same name is read as the description.
+- The **trigger word** is a made-up word that calls up the style.
+- Pick the finished style under **Style** when you create images. You can also change its strength.
+- On an M6 with 24 GB, training on 10 images for 200 steps took about 20 minutes, including pauses to cool the chip, and used about 11 GB of memory. Chats wait while it trains. If you stop, you can continue later.
+- Training uses the center square of each image at 256×256, so it does not suit fine patterns or exact likenesses of a person or object.
+- Use images you have the rights to. Images and results never leave your Mac.
 
 ### Work mode
 
@@ -280,6 +292,7 @@ curl http://127.0.0.1:8081/v1/chat/completions \
   `dimensions` shortens them (and normalizes again), and `encoding_format: "base64"` returns little-endian float32. The status shows `kind` (`chat`, `embedding`, `image` or `video`) for each model.
 - **Creating images**: `prompt`, `size` (`"1024x1024"`; each side 256 to 1536 in steps of 16, up to 1,048,576 pixels in total), `n` (1 to 4), and `model` if you want to name it.
   Two additions to the OpenAI format: `seed` (the same seed makes the same image) and `image` (a data URL to change). Only `b64_json` and PNG are supported. The app needs permission to load models. Images made over the API are not kept on this Mac.
+  To use a trained style, add `style` (its name) and `style_strength` (0 to 2, normally 1).
   To get the model over the API, pull `FLUX.2-klein-4B`.
 - **Creating videos**: `prompt`, `seconds` (1 to 5), `size` (`832x480`, `480x832`, `1280x704` or `704x1280`), `seed`, `model`, and `input_reference` (a `data:` URL of a PNG or JPEG to start from). Poll `GET /v1/videos/{id}` until `status` is `completed` (or `failed`), then get `/content`.
   An app sees only its own videos, can have up to 4 waiting, and finished videos are deleted after 1 hour. To get the model over the API, pull `FastWan2.2-TI2V-5B`.

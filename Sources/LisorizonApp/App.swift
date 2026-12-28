@@ -103,7 +103,7 @@ struct MenuContent: View {
         let d = state.decision
         Text(d.isHalted ? L("保護のため停止中", "Paused for protection") : d.duty < 0.999 ? L("速さ \(Int(d.duty * 100))%", "Speed \(Int(d.duty * 100))%") : L("全速", "Full speed"))
         Text(state.serverOn ? "API: http://127.0.0.1:\(state.port)/v1" : L("API は止まっています", "API is off"))
-        let ready = state.loaded.filter { !$0.loading }
+        let ready = state.loaded.filter { l in !l.loading && state.models.contains { $0.name == l.name } }
         Text(ready.isEmpty ? L("読み込んだモデルはありません", "No models loaded") : ready.map(\.name).joined(separator: ", "))
         if let u = state.update {
             Divider()

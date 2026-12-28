@@ -34,6 +34,8 @@ def inside(name, start, end):
 inside("miniz.h", "Copyright 2013-2014 RAD", "THE SOFTWARE.")
 mit = (media / "LICENSE").read_text()
 out.append(f"{'=' * 72}\nsdcpp/thirdparty/json.hpp\n{'=' * 72}\nMIT License\n\nCopyright (c) 2013-2022 Niels Lohmann <https://nlohmann.me>\n\n{mit[mit.index('Permission is hereby'):].strip()}\n")
+# 写して使っている部品
+out.append(f"{'=' * 72}\nflux-2-swift-mlx/LICENSE (Sources/FluxParts)\n{'=' * 72}\n{(root / 'Sources/FluxParts/LICENSE').read_text().strip()}\n")
 if missing:
     raise SystemExit("license not found: " + ", ".join(missing))
 (root / "THIRD_PARTY_LICENSES.txt").write_text("\n".join(out))

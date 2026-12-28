@@ -21,6 +21,9 @@ public final class ImageMaker: Sendable {
         return FileManager.default.isExecutableFile(atPath: u.path) ? u : nil
     }
 
+    /// 学習した絵柄の置き場所
+    public static var styles: URL { Paths.home.appending(path: "styles", directoryHint: .isDirectory) }
+
     init(name: String, directory: URL, gate: PriorityGate) throws {
         guard let model = MediaCatalog.model(name) else { throw APIError(404, "image model '\(name)' was not found") }
         guard let helper = Self.bundledHelper else { throw APIError(500, "the image helper is missing from this app") }
@@ -58,8 +61,14 @@ public final class ImageMaker: Sendable {
         try fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let source = try Self.keep(r.source)
         defer { if let source { try? fm.removeItem(at: source) } }
-        let job = MediaJob(request: r, model: model.paths(at: directory), steps: model.steps, cfg: model.cfg,
+        var r = r, style: URL?
+        if let want = r.style {
+            guard let found = StyleInfo.all(in: Self.styles).first(where: { $0.info.name == want && $0.info.model == model.id }) else { throw APIError(404, "style '\(want)' was not found") }
+            style = found.directory.appending(path: StyleInfo.weights); r.prompt = found.info.prompt(r.prompt)
+        }
+        var job = MediaJob(request: r, model: model.paths(at: directory), steps: model.steps, cfg: model.cfg,
                            seed: r.seed ?? Int.random(in: 0...Int(Int32.max)), folder: folder, name: name, source: source)
+        job.style = style
         return try await MediaRunner.run(helper: helper, job: job, limitGB: model.limitGB, rest: { work, cancelled in pacer.rest(afterWork: work, cancelled: cancelled) }, progress: progress)
     }
 

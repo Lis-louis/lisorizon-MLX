@@ -188,7 +188,7 @@ extension AppState {
 
     /// 1 回の実行（新しい会話で。見ている人がいないので、たずねる道具は断る）
     private func scheduleJob(_ s: Schedule) async throws -> String {
-        let ready: (String) -> Bool = { m in self.loaded.contains { $0.name == m && !$0.loading } }
+        let ready: (String) -> Bool = { m in self.chatReady.contains { $0.name == m } }
         let model = [project(s.project)?.model, chatModel, config.chat.model].compactMap { $0 }.first(where: ready)
         guard let model else { throw ToolError(L("モデルが読み込まれていません。", "No model is loaded.")) }
         var workspace: String?
