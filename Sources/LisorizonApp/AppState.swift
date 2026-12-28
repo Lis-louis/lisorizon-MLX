@@ -802,9 +802,11 @@ enum ModelScanner {
             return ModelInfo(name: u.lastPathComponent, url: u, gb: Double(bytes) / 1_073_741_824, kind: ModelKind.detect(u))
         }
         var found: [ModelInfo] = [], level = [folder]
+        // 画像・動画・絵柄の学習の部品は、下で別に見る（文を読む部品が、会話のモデルに見えるため）
+        let parts = folder.appending(path: "media").standardizedFileURL.path
         for _ in 0..<4 {
             var next: [URL] = []
-            for u in level { if let m = model(u) { found.append(m) } else { next += children(u) } }
+            for u in level where u.standardizedFileURL.path != parts { if let m = model(u) { found.append(m) } else { next += children(u) } }
             level = Array(next.prefix(500))
         }
         // 画像と動画のモデルは、部品が全部そろっているものだけ
