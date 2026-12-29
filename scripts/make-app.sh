@@ -53,7 +53,7 @@ I="$A/Contents/Info.plist"; K=$UPDATE_PUBLIC_KEY
 if [[ -n "$K" ]]; then
   plutil -insert SUPublicEDKey -string "$K" "$I"
   plutil -insert SUFeedURL -string "${UPDATE_FEED:-https://github.com/Lis-louis/lisorizon-MLX/releases/latest/download/appcast.xml}" "$I"
-  plutil -insert SURequireSignedFeed -bool YES "$I"; plutil -insert SUVerifyUpdateBeforeExtraction -bool YES "$I"
+  plutil -insert SURequireSignedFeed -bool YES "$I"; plutil -insert SUVerifyUpdateBeforeExtraction -bool YES "$I"; plutil -insert SURequireFeedBundleIdentifier -bool YES "$I"
 fi
 codesign --force --sign - "$F/Versions/B/Autoupdate"
 codesign --force --sign - "$F/Versions/B/Updater.app"
