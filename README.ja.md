@@ -366,6 +366,8 @@ cd Core && swift test     # テスト（AI モデルは不要）
 
 公式の配布は `RELEASE=1 scripts/make-app.sh` → `scripts/package.sh` → `scripts/make-appcast.sh` の順に作り、`build/dist` の 3 つのファイルをリリースに載せます（署名には更新用の秘密の鍵が要ります）。
 
+自分でビルドしたアプリだけ、「動画」の画面で **MiniMax H3**（音つきの動画、試験的）を使えます。使う前に[利用条件](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE)への同意が要り、EU・英国・韓国・米国では使えません。17.9 GB のダウンロードと 24 GB 以上のメモリが要ります。`LisorizonExperimental` を入れた版を人に配るときは、利用条件が求める悪用防止の仕組みと報告先を用意してください。
+
 ## プロジェクト構成
 
 ```

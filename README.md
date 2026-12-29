@@ -366,6 +366,8 @@ cd Core && swift test     # tests (no AI model needed)
 
 Official releases are made with `RELEASE=1 scripts/make-app.sh`, then `scripts/package.sh`, then `scripts/make-appcast.sh`; attach all three files in `build/dist` to the release (signing needs the private update key).
 
+Only apps you build yourself can use **MiniMax H3** (clips with sound, experimental), from the Video screen. You must first accept [its license](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE), which does not cover the EU, the UK, South Korea or the United States. It needs a 17.9 GB download and 24 GB of memory or more. If you distribute a build with `LisorizonExperimental` set, you must provide the safeguards and the reporting contact that the license requires.
+
 ## Project structure
 
 ```
