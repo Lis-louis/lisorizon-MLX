@@ -122,6 +122,7 @@ public struct MediaJob: Sendable, Equatable {
         public var frames: Int, fps: Int
         /// 決まった回数で作るように学んだモデルの、計算のしかたと刻み
         public var method: String, sigmas: [Double]
+        public var engine = MediaModel.Engine.standard
         public init(frames: Int, fps: Int, method: String, sigmas: [Double]) { self.frames = frames; self.fps = fps; self.method = method; self.sigmas = sigmas }
     }
     public var request: ImageRequest
@@ -153,6 +154,7 @@ public struct MediaJob: Sendable, Equatable {
         ]
         if let video {
             o["frames"] = .int(video.frames); o["fps"] = .int(video.fps); o["method"] = .string(video.method); o["sigmas"] = .array(video.sigmas.map { .double($0) })
+            if video.engine != .standard { o["engine"] = .string(video.engine.rawValue) }
         }
         if let source { o["source"] = .string(source.path) }
         if let style { o["styles"] = .array([.object(["path": .string(style.path), "scale": .double(request.styleStrength)])]) }

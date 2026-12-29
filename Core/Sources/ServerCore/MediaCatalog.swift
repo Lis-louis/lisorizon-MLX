@@ -24,8 +24,16 @@ public struct MediaModel: Sendable, Equatable, Identifiable {
         /// 画像の絵柄の学習にだけ使う部品（モデルの一覧には出さない）
         case style
     }
+    /// 動画の作り方。h3 は音も一緒に作り、専用の台本で動かす
+    public enum Engine: String, Sendable { case standard, h3 }
     public var id: String
     public var kind: Kind
+    public var engine = Engine.standard
+    /// 動画で使える大きさ（最初のものが既定）と長さ
+    public var sizes = VideoRequest.sizes
+    public var secondsRange = VideoRequest.secondsRange
+    /// 使う前に同意が要る利用条件。あるものは試験的で、自分で組み立てた版だけで使える
+    public var terms: URL?
     public var license: String
     public var files: [MediaFile]
     public var steps: Int
@@ -39,7 +47,10 @@ public struct MediaModel: Sendable, Equatable, Identifiable {
     }
 
     /// 見込みをこれだけ超えたら、作るのをやめる（GB）
-    public var limitGB: Double { memoryGB * 1.5 }
+    public var limitGB: Double { memoryGB + min(memoryGB * 0.5, 3) }
+    public var hasSound: Bool { engine == .h3 }
+    /// コマ数。H3 は 17 の倍数 + 5
+    public func frames(_ seconds: Int) -> Int { engine == .h3 ? 5 + 17 * max(1, Int((Double(seconds * VideoRequest.fps) / 17).rounded())) : seconds * VideoRequest.fps + 1 }
     public var bytes: Int64 { files.reduce(0) { $0 + $1.bytes } }
     /// モデルのフォルダの中の置き場所
     public func directory(in models: URL) -> URL {
@@ -79,6 +90,7 @@ public enum MediaCatalog {
             MediaFile(key: "taesd_path", url: URL(string: "https://raw.githubusercontent.com/madebyollin/taehv/9055eee0391548d1787938d040a161cbe396bf98/safetensors/taew2_2.safetensors")!,
                       name: "taew2_2.safetensors", bytes: 22_848_048, sha256: "b84609b2a133d48434bd9636bfcb44bf05168dc436e2d3cecf26256faa1f5325"),
         ], steps: 3, cfg: 1, memoryGB: 5.7, kind: .video, method: "lcm", sigmas: [1, 0.757, 0.522, 0]),
+        h3,
         // 絵柄の学習用。少ない回数で作れるようにする前の版で学び、できた絵柄は上の FLUX.2-klein-4B で使う
         MediaModel(id: "FLUX.2-klein-base-4B", license: "Apache-2.0", files: [
             MediaFile(key: "transformer", url: huggingFace("black-forest-labs/FLUX.2-klein-base-4B", "a3b4f4849157f664bdbc776fd7453c2783562f4d", "transformer/diffusion_pytorch_model.safetensors"),
@@ -95,6 +107,26 @@ public enum MediaCatalog {
                       name: "text/tokenizer_config.json", bytes: 10_219, sha256: "8e7dd4250db58b2a29792562d727b2715dc0fe79a94b446caa4c07db39eceba6"),
         ], steps: 0, cfg: 1, memoryGB: StylePlan.memoryGB, kind: .style),
     ]
+    /// 試験的：音つきの動画。M6・24 GB で 960x544・22 コマが 291 秒、最大 13.3 GB（スワップの増加なし）
+    private static var h3: MediaModel {
+        var m = MediaModel(id: "MiniMax-H3", license: "MiniMax H3 Community License", files: [
+            MediaFile(key: "model_path", repo: "leejet/MiniMax-H3-GGUF", revision: "eee1dd2f05b755b28bd1b785925cbfeebfcba9d9",
+                      name: "minimax_h3_fl2va_pruned-Q4_K_M.gguf", bytes: 11_420_663_904, sha256: "dd948e08ad0ba3c71bd42f368e283dd82e790f5122a63b276e22a3e0283d0c10"),
+            MediaFile(key: "adapter_path", url: huggingFace("Lakonik/pi-H3", "dc5e89e06d898f014f705e6b1108fa5b25f3b396", "pi_h3_4step_adapter/diffusion_pytorch_model.safetensors"),
+                      name: "pi_h3_4step.safetensors", bytes: 503_383_808, sha256: "2dcdbb193f08755e0efb5f3b07585a988e30eb1c38c25283d30635ccf3d6e07f"),
+            MediaFile(key: "text_path", repo: "Qwen/Qwen3-VL-4B-Instruct-GGUF", revision: "1cd86afb9a95c410a6038ab3b40d8b578c892266",
+                      name: "Qwen3VL-4B-Instruct-Q4_K_M.gguf", bytes: 2_497_281_664, sha256: "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a"),
+            MediaFile(key: "connectors_path", repo: "NicoLab28/ClipProj-MiniMax-H3", revision: "2ebdbcdc27a29a9607efdb221a9afcb9a0cdd808",
+                      name: "mmh3-4b-ClipProj-v3.1.safetensors", bytes: 26_256_128, sha256: "0184e5c8d666a131962506d21949c2d8a8c6f33445b7b5e347e9a7e0a5baa819"),
+            MediaFile(key: "vae_path", url: huggingFace("Comfy-Org/MiniMax-H3", "7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e", "vae/minimax_h3_video_vae_int8_convrot.safetensors"),
+                      name: "minimax_h3_video_vae_int8.safetensors", bytes: 2_811_065_184, sha256: "52a2c8c73583c86e4f41cdcce3a6ad0ea562987bc0bf3d60a0cef5f5c8e60c0e"),
+            MediaFile(key: "audio_vae_path", url: huggingFace("Comfy-Org/MiniMax-H3", "7361244d1a5a44bb6d1b3e72b9b2fe3d7bba968e", "vae/minimax_h3_audio_vae_fp32.safetensors"),
+                      name: "minimax_h3_audio_vae.safetensors", bytes: 605_254_808, sha256: "8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48"),
+        ], steps: 4, cfg: 1, memoryGB: 13.5, kind: .video)
+        m.engine = .h3; m.sizes = ["960x544", "544x960"]; m.secondsRange = 1...1
+        m.terms = URL(string: "https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE")
+        return m
+    }
     private static func huggingFace(_ repo: String, _ revision: String, _ path: String) -> URL { URL(string: "https://huggingface.co/\(repo)/resolve/\(revision)/\(path)")! }
     public static func models(_ kind: MediaModel.Kind) -> [MediaModel] { models.filter { $0.kind == kind } }
     public static func model(_ id: String) -> MediaModel? { models.first { $0.id == id } }

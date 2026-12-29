@@ -55,6 +55,8 @@ if [[ -n "$K" ]]; then
   plutil -insert SUFeedURL -string "${UPDATE_FEED:-https://github.com/Lis-louis/lisorizon-MLX/releases/latest/download/appcast.xml}" "$I"
   plutil -insert SURequireSignedFeed -bool YES "$I"; plutil -insert SUVerifyUpdateBeforeExtraction -bool YES "$I"; plutil -insert SURequireFeedBundleIdentifier -bool YES "$I"
 fi
+# 試験的なモデル（MiniMax H3）は、自分で使う組み立てだけ。配るには、利用条件が求める悪用防止の仕組みと報告先が要る
+[[ "$RELEASE" == 1 ]] || plutil -insert LisorizonExperimental -bool YES "$I"
 codesign --force --sign - "$F/Versions/B/Autoupdate"
 codesign --force --sign - "$F/Versions/B/Updater.app"
 codesign --force --sign - "$F"

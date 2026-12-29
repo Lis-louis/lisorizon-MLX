@@ -411,7 +411,7 @@ struct PendingApproval: Identifiable {
     // MARK: モデル
 
     func refresh() {
-        models = ModelScanner.scan(folder)
+        models = ModelScanner.scan(folder).filter { m in MediaCatalog.model(m.name).map(mayUse) ?? true }
         let list = models, pool = self.pool
         Task { await pool.setCatalog(list) }
     }
@@ -713,11 +713,22 @@ struct PendingApproval: Identifiable {
         do { try pull(raw) } catch let e as APIError { error = e.message } catch {}
     }
 
+    /// 試験的なモデル（利用条件への同意が要るもの）を使える組み立てか。配布用の組み立てでは使えない
+    static let allowsExperimental = Bundle.main.object(forInfoDictionaryKey: "LisorizonExperimental") as? Bool == true
+    func mayUse(_ m: MediaModel) -> Bool { m.terms == nil || Self.allowsExperimental && config.models.accepted.contains(m.id) }
+    /// 試験的なモデルの利用条件に同意する・取り消す
+    func accept(_ m: MediaModel, _ on: Bool) {
+        config.models.accepted.removeAll { $0 == m.id }
+        if on { config.models.accepted.append(m.id) }
+        refresh()
+    }
+
     /// Hugging Face から取る（画面と API の両方から）
     func pull(_ raw: String) throws {
         let id = raw.trimmingCharacters(in: .whitespaces)
         let media = MediaCatalog.model(id)
         guard media != nil || Self.validRepo(id) else { throw APIError(400, L("「作者/モデル名」の形で入れてください。", "Use the form author/model-name.")) }
+        if let media, !mayUse(media) { throw APIError(403, L("\(id) は、先にアプリの「つくる」→「動画」で利用条件への同意が要ります。配布版では使えません。", "\(id) needs its terms accepted in the app first (Create → Video). It is not available in the released app.")) }
         guard downloadJob == nil else { throw APIError(409, L("ほかのモデルを取っています。", "Another download is in progress.")) }
         download = 0; downloadName = id
         shared.set(download: .object(["model": .string(id), "progress": .double(0)]))

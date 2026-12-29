@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -182,7 +183,101 @@ void makeVideo(sd_ctx_t* ctx, const json& job) {
     saveFrames(utf8(job.at("folder").get<std::string>()) / utf8(job.at("name").get<std::string>() + ".rgb"), video->data, fps, seed);
 }
 
+// MiniMax H3：音つきの動画。4 回で作れるようにする追加ファイル（pi-H3）を本体に重ねるので、台本（DGL）で動かす。
+// 部品は使うときにディスクから読み、使い終わったら降ろす（24 GB の Mac に収めるため）
+const char* h3Script = R"DGL(
+var {
+@PATHS@
+    seed = @SEED@
+    width = @WIDTH@
+    height = @HEIGHT@
+    frames = @FRAMES@
+    fps = @FPS@
+}
+fn main(prompt) {
+    base_model = load_dit(model_path, family = "minimax_h3", params_backend = "disk", weights_override = adapter_path)
+    model = apply_lora(base_model, load_lora(adapter_path), weight = 1.0)
+    text = load_text_encoder(text_path, family = "minimax_h3", connectors_path = connectors_path, params_backend = "disk")
+    vae = load_vae(vae_path, family = "minimax_h3", params_backend = "disk")
+    audio_vae = load_audio_vae(audio_vae_path, family = "minimax_h3", params_backend = "disk")
+
+    video_shape = latent_shape(vae, width = width, height = height, frames = frames)
+    audio_shape = audio_latent_shape(audio_vae, frames = frames, fps = fps)
+    audio_count = math::product(audio_shape)
+    plane_size = video_shape[0] * video_shape[1] * video_shape[2]
+    tail_channels = math::ceil_div(audio_count, plane_size)
+    tail_shape = [video_shape[0], video_shape[1], video_shape[2], tail_channels, 1]
+
+    condition = encode_prompt(text, prompt, width = width, height = height)
+    predict = predictor(model, condition, audio_length = audio_shape[0], video_sigma_shift = 12, audio_sigma_shift = 3)
+    raw = tensor::vector([0.96, 0.6933333333, 0.4266666667, 0.16, 0.0], dtype = "f32")
+    sigmas = tensor::div(tensor::mul(raw, 12), tensor::affine(raw, scale = 11, offset = 1))
+    rng = make_rng("cpu", seed = seed)
+    video_noise = tensor::randn_like(tensor::zeros(video_shape), rng = rng)
+    audio_noise = tensor::randn_like(tensor::zeros([audio_count]), rng = rng)
+    audio_carrier = tensor::mul(audio_noise, 4 - 3 * sigmas[0])
+    audio_tail = tensor::pad(audio_carrier, [0, plane_size * tail_channels - audio_count])
+    start = tensor::concat([video_noise, tensor::reshape(audio_tail, tail_shape)], axis = 3)
+    latent = sample(start, sigmas, predict = predict, method = "euler", rng = rng)
+
+    video_latent = latent[:, :, :video_shape[2], :video_shape[3]]
+    output_frames = vae_decode(vae, dit_to_vae_latents(vae, video_latent))
+    tail = latent[:, :, :, video_shape[3]:]
+    sound = tensor::reshape(tail, [tensor::numel(tail)])
+    sound_latent = tensor::div(tensor::reshape(sound[:audio_count], audio_shape), 4)
+    decoded = audio_vae_decode(audio_vae, sound_latent)
+    length = math::floor(tensor::shape(output_frames)[3] * decoded.sample_rate / fps)
+    return {frames = output_frames, samples = decoded.samples[:, :length], rate = decoded.sample_rate}
+}
+)DGL";
+
+void makeH3(const json& job) {
+    const int64_t seed = job.at("seed").get<int64_t>();
+    const int fps      = job.at("fps").get<int>();
+    std::string source = h3Script;
+    const std::pair<const char*, int64_t> numbers[] = {
+        {"@SEED@", seed}, {"@WIDTH@", job.at("width").get<int64_t>()}, {"@HEIGHT@", job.at("height").get<int64_t>()}, {"@FRAMES@", job.at("frames").get<int64_t>()}, {"@FPS@", fps}};
+    for (const auto& [key, value] : numbers) source.replace(source.find(key), std::strlen(key), std::to_string(value));
+
+    // 部品の場所は、台本に文字として書く決まり。JSON と同じ囲み方で埋める
+    std::string paths;
+    for (const char* key : {"model_path", "adapter_path", "text_path", "connectors_path", "vae_path", "audio_vae_path"}) {
+        paths += std::string("    ") + key + " = " + job.at("model").at(key).dump() + "\n";
+    }
+    source.replace(source.find("@PATHS@"), std::strlen("@PATHS@"), paths);
+    // 頼みの文は台本に混ぜず、値として渡す
+    const std::string prompt = job.at("prompt").get<std::string>();
+    sd_dgl_input_t input{};
+    input.name         = "prompt";
+    input.kind         = SD_DGL_INPUT_STRING;
+    input.value.string = prompt.c_str();
+
+    sd_dgl_ctx_t* ctx = sd_dgl_ctx_create_once();
+    if (!ctx) throw Failure{"could not prepare the model"};
+    check(sd_dgl_ctx_set_progress_callback(ctx, onProgress, nullptr, nullptr), "progress");
+    sd_dgl_result_t* result = nullptr;
+    check(sd_dgl_run(ctx, source.c_str(), &input, 1, &result), "could not make the video");
+    const sd_dgl_value_t* root = sd_dgl_result_root(result);
+    const sd_tensor_t* sound   = sd_dgl_value_tensor(sd_dgl_value_field(root, "samples"));
+    int64_t rate               = 0;
+    if (!sound || sd_tensor_rank(sound) != 2 || sd_tensor_type(sound) != SD_TENSOR_F32 || sd_dgl_value_get_int(sd_dgl_value_field(root, "rate"), &rate) != SD_STATUS_OK) {
+        throw Failure{"unexpected sound format"};
+    }
+    const std::string name = job.at("name").get<std::string>();
+    const auto folder      = utf8(job.at("folder").get<std::string>());
+    const auto path        = folder / utf8(name + ".f32");
+    // 頭の 8 バイトは、1 秒の数と左右の数（int32）。続きは float32 の音
+    const int32_t head[] = {static_cast<int32_t>(rate), static_cast<int32_t>(sd_tensor_dim(sound, 0))};
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(head), sizeof head);
+    out.write(static_cast<const char*>(sd_tensor_data(sound)), static_cast<std::streamsize>(sd_tensor_byte_size(sound)));
+    out.close();
+    if (!out) throw Failure{"could not save the sound"};
+    saveFrames(folder / utf8(name + ".rgb"), sd_dgl_value_tensor(sd_dgl_value_field(root, "frames")), fps, seed);
+}
+
 void run(const json& job) {
+    if (job.value("engine", std::string()) == "h3") return makeH3(job);
     sd_ctx_opt_t* model = sd_ctx_opt_create();
     for (const auto& [key, path] : job.at("model").items()) check(sd_opt_set_string(model, key.c_str(), path.get<std::string>().c_str()), key);
     check(sd_opt_set_bool(model, "diffusion_flash_attn", job.value("flash", true)), "diffusion_flash_attn");

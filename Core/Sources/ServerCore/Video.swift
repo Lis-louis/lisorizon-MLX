@@ -12,6 +12,8 @@ public struct VideoRequest: Sendable, Equatable {
 
     /// 使える大きさ（このモデルは縦横とも 32 の倍数）
     public static let sizes = ["832x480", "480x832", "1280x704", "704x1280"]
+    /// ほかのモデルだけで使える大きさ
+    static let moreSizes = ["960x544", "544x960"]
     public static let defaultSize = "832x480"
     public static let secondsRange = 1...5
     public static let defaultSeconds = 2
@@ -22,6 +24,24 @@ public struct VideoRequest: Sendable, Equatable {
         let p = size.split(separator: "x").compactMap { Int($0) }
         self.prompt = prompt; self.model = model; width = p[0]; height = p[1]; self.seconds = seconds; self.seed = seed
     }
+
+    /// このモデルで作れる形に合わせる。explicit：頼みに書かれた大きさ・長さが合わないときに断る（API）
+    public func fitted(to m: MediaModel, explicit: Bool = false) throws -> VideoRequest {
+        if source != nil, m.engine == .h3 { throw APIError(400, "the model '\(m.id)' cannot start from an image") }
+        var r = self
+        if !m.sizes.contains(size) {
+            if explicit, given.contains("size") { throw APIError(400, "size must be one of \(m.sizes.joined(separator: ", ")) for the model '\(m.id)'") }
+            let p = (m.sizes.first { s in let p = s.split(separator: "x").compactMap { Int($0) }; return (p[1] > p[0]) == (height > width) } ?? m.sizes[0]).split(separator: "x").compactMap { Int($0) }
+            r.width = p[0]; r.height = p[1]
+        }
+        if !m.secondsRange.contains(seconds) {
+            if explicit, given.contains("seconds") { throw APIError(400, "seconds must be from \(m.secondsRange.lowerBound) to \(m.secondsRange.upperBound) for the model '\(m.id)'") }
+            r.seconds = min(max(seconds, m.secondsRange.lowerBound), m.secondsRange.upperBound)
+        }
+        return r
+    }
+    /// 頼みに書かれていた項目（書かれていなければ、モデルに合わせて変えてよい）
+    var given: Set<String> = []
 
     /// コマ数（このモデルは 4 の倍数 + 1）
     public var frames: Int { seconds * Self.fps + 1 }
@@ -34,7 +54,7 @@ public struct VideoRequest: Sendable, Equatable {
         guard p.count <= ImageRequest.maxPrompt else { throw APIError(400, "prompt can have at most \(ImageRequest.maxPrompt) characters") }
         var size = Self.defaultSize, seconds = Self.defaultSeconds
         if let s = body["size"] {
-            guard let v = s.string, Self.sizes.contains(v) else { throw APIError(400, "size must be one of \(Self.sizes.joined(separator: ", "))") }
+            guard let v = s.string, Self.sizes.contains(v) || Self.moreSizes.contains(v) else { throw APIError(400, "size must be one of \(Self.sizes.joined(separator: ", "))") }
             size = v
         }
         if let s = body["seconds"] {   // OpenAI は文字列（"4"）で送る
@@ -51,6 +71,7 @@ public struct VideoRequest: Sendable, Equatable {
         // 画像から始める：data: URL をそのままか、{"image_url": "data:…"} で受け取る
         let source = try body["input_reference"].map { try ChatRequest.image($0.string ?? $0["image_url"]?.string) }
         self.init(prompt: p, model: body["model"]?.string, size: size, seconds: seconds, seed: seed, source: source)
+        given = Set(["size", "seconds"].filter { body[$0] != nil })
     }
 }
 

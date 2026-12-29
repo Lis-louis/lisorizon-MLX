@@ -72,6 +72,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
         public var folder: String?
         /// モデルに使ってよいメモリの割合（%）
         public var memoryPercent = 70
+        /// 利用条件に同意した、試験的なモデル
+        public var accepted: [String] = []
         /// 使わないまま、この分数がたったらモデルをメモリから降ろす
         public var unloadAfterMinutes = 10
         /// モデルごとの読み込み方（auto・text・vision）
@@ -275,6 +277,7 @@ extension AppConfig.Models {
         memoryPercent = try c.decodeIfPresent(Int.self, forKey: .memoryPercent) ?? d.memoryPercent
         unloadAfterMinutes = try c.decodeIfPresent(Int.self, forKey: .unloadAfterMinutes) ?? d.unloadAfterMinutes
         vision = try c.decodeIfPresent([String: String].self, forKey: .vision) ?? [:]
+        accepted = try c.decodeIfPresent([String].self, forKey: .accepted) ?? []
     }
 }
 extension AppConfig.Chat {

@@ -33,13 +33,24 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
     enum Mode: Hashable { case image, video }
     enum Shape: String, CaseIterable, Identifiable {
         case landscape = "832x480", portrait = "480x832", landscapeLarge = "1280x704", portraitLarge = "704x1280"
+        case h3Landscape = "960x544", h3Portrait = "544x960"
         var id: String { rawValue }
+        var portrait: Bool { [.portrait, .portraitLarge, .h3Portrait].contains(self) }
     }
 
     nonisolated static var folder: URL { Paths.home.appending(path: "media", directoryHint: .isDirectory) }
 
     var mode = Mode.image
     var shape = Shape.landscape
+    /// 動画のモデル
+    var movie = MediaCatalog.models(.video)[0] {
+        didSet {
+            guard movie != oldValue else { return }
+            if !movie.sizes.contains(shape.rawValue) { shape = movie.sizes.compactMap(Shape.init).first { $0.portrait == shape.portrait } ?? .landscape }
+            seconds = min(max(seconds, movie.secondsRange.lowerBound), movie.secondsRange.upperBound)
+            if movie.engine == .h3 { source = nil }
+        }
+    }
     var seconds = VideoRequest.defaultSeconds
     var prompt = ""
     var size = Size.square
@@ -66,8 +77,9 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
 
     /// 動画にかかる時間の目安（秒）。M6 で測った 1 ステップの時間から出す
     var videoEstimate: Double {
+        if movie.engine == .h3 { return 290 }   // M6・24 GB で、960x544・22 コマを測った値
         let r = VideoRequest(prompt: "", size: shape.rawValue, seconds: seconds)
-        return VideoEstimate.seconds(width: r.width, height: r.height, frames: r.frames, steps: MediaCatalog.models(.video)[0].steps)
+        return VideoEstimate.seconds(width: r.width, height: r.height, frames: r.frames, steps: movie.steps)
     }
 
     func start() {
@@ -82,7 +94,7 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
             data = d
         }
         if mode == .video {
-            let r = VideoRequest(prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines), size: shape.rawValue, seconds: seconds, seed: Int(seed), source: data)
+            let r = VideoRequest(prompt: prompt.trimmingCharacters(in: .whitespacesAndNewlines), model: movie.id, size: shape.rawValue, seconds: seconds, seed: Int(seed), source: data)
             run { _ = try await self.makeVideo(r) }
             return
         }
@@ -113,6 +125,7 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
 
     func makeVideo(_ r: VideoRequest) async throws -> [MadeImage] {
         try await using(.video, r.model) { maker, name, pacer, tell in
+            let r = try maker.fit(r)
             let v = try await maker.makeVideo(r, into: Self.folder, name: name, pacer: pacer, priority: .high, progress: tell)
             return [MadeImage(file: v.url.lastPathComponent, prompt: r.prompt, model: maker.name, width: r.width, height: r.height, seed: v.seed, date: Date(), seconds: r.seconds)]
         }
@@ -171,7 +184,7 @@ struct MadeImage: Codable, Identifiable, Sendable, Equatable {
         style = i.style.flatMap { s in StyleInfo.all(in: ImageMaker.styles).contains { $0.info.name == s } ? s : nil }
         mode = i.seconds == nil ? .image : .video
         if let s = Size(rawValue: "\(i.width)x\(i.height)") { size = s }
-        if let n = i.seconds { seconds = n; if let s = Shape(rawValue: "\(i.width)x\(i.height)") { shape = s } }
+        if let n = i.seconds { if let m = MediaCatalog.model(i.model), m.kind == .video { movie = m }; seconds = n; if let s = Shape(rawValue: "\(i.width)x\(i.height)") { shape = s } }
     }
 }
 

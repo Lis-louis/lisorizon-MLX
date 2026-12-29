@@ -22,6 +22,7 @@ struct CreateView: View {
                     Text(L("動画", "Video")).tag(Studio.Mode.video)
                 }.pickerStyle(.segmented).labelsHidden().fixedSize().disabled(studio.working)
                 if state.models.contains(where: { $0.kind == (video ? .video : .image) }) { form } else { download }
+                if video { ForEach(trials) { TrialModel(state: state, model: $0) } }
                 gallery
             }
             .frame(maxWidth: 820).padding(28).frame(maxWidth: .infinity)
@@ -31,9 +32,15 @@ struct CreateView: View {
         .navigationSubtitle("")
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.png, .jpeg]) { if case .success(let u) = $0 { studio.source = u } }
         .sheet(item: $opened) { ImageSheet(item: $0) }
+        .onChange(of: state.models, initial: true) { pickMovie() }
     }
 
     private var video: Bool { studio.mode == .video }
+    /// この Mac に入っている動画のモデル
+    private var movies: [MediaModel] { MediaCatalog.models(.video).filter { m in state.models.contains { $0.name == m.id } } }
+    /// 試験的なモデル（自分で組み立てた版だけ）
+    private var trials: [MediaModel] { AppState.allowsExperimental ? MediaCatalog.models(.video).filter { $0.terms != nil } : [] }
+    private func pickMovie() { if !movies.contains(studio.movie), let m = movies.first, !studio.working { studio.movie = m } }
 
     // MARK: 頼み
 
@@ -65,6 +72,11 @@ struct CreateView: View {
 
     private var estimate: some View {
         let m = max(1, Int((studio.videoEstimate / 60).rounded()))
+        if studio.movie.hasSound {
+            return Text(L("音つきの短い動画です（試験的）。およそ \(m) 分かかります（M6・24 GB で測った目安）。その間、ほかのモデルは降ろし、会話の返事は待ちます。",
+                          "A short clip with sound (experimental). It takes about \(m) min (measured on an M6 with 24 GB). Other models are unloaded and chats wait until it finishes."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
         return Text(L("音のない短い動画です。この設定では、およそ \(m) 分かかります（M6 で測った目安。チップを冷ます休みが入ると、倍ほどになることもあります）。その間、会話の返事は待ちます。",
                       "A short clip without sound. These settings take about \(m) min (measured on an M6; pauses to cool a hot chip can double it). Chats wait until it finishes."))
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -75,15 +87,20 @@ struct CreateView: View {
     }
 
     @ViewBuilder private var videoOptions: some View {
+        if movies.count > 1 {
+            Picker(L("モデル", "Model"), selection: Binding(get: { studio.movie.id }, set: { id in if let m = MediaCatalog.model(id) { studio.movie = m } })) {
+                ForEach(movies) { Text($0.id).tag($0.id) }
+            }.fixedSize()
+        }
         Picker(L("大きさ", "Size"), selection: $studio.shape) {
-            Text(L("横長", "Landscape")).tag(Studio.Shape.landscape)
-            Text(L("縦長", "Portrait")).tag(Studio.Shape.portrait)
-            Text(L("横長・大きめ", "Landscape, larger")).tag(Studio.Shape.landscapeLarge)
-            Text(L("縦長・大きめ", "Portrait, larger")).tag(Studio.Shape.portraitLarge)
+            ForEach(studio.movie.sizes.compactMap(Studio.Shape.init)) { s in
+                let large = s == .landscapeLarge || s == .portraitLarge
+                Text(s.portrait ? (large ? L("縦長・大きめ", "Portrait, larger") : L("縦長", "Portrait")) : (large ? L("横長・大きめ", "Landscape, larger") : L("横長", "Landscape"))).tag(s)
+            }
         }.fixedSize()
-        Stepper(value: $studio.seconds, in: VideoRequest.secondsRange) { Text(L("\(studio.seconds) 秒", "\(studio.seconds) s")).monospacedDigit() }.fixedSize()
+        Stepper(value: $studio.seconds, in: studio.movie.secondsRange) { Text(L("\(studio.seconds) 秒", "\(studio.seconds) s")).monospacedDigit() }.fixedSize()
         seedField
-        sourceButton
+        if studio.movie.engine != .h3 { sourceButton }
     }
 
     private var sourceButton: some View {
@@ -177,7 +194,7 @@ struct CreateView: View {
                             Button(L("同じ設定を使う", "Use These Settings")) { studio.reuse(i) }
                             if i.seconds == nil {
                                 Button(L("これを元にする", "Use as Source")) { studio.mode = .image; studio.source = i.url }
-                                Button(L("これを動かす", "Animate This")) { studio.mode = .video; studio.source = i.url; studio.shape = i.height > i.width ? .portrait : .landscape }
+                                Button(L("これを動かす", "Animate This")) { studio.mode = .video; if studio.movie.engine == .h3 { studio.movie = MediaCatalog.models(.video)[0] }; studio.source = i.url; studio.shape = i.height > i.width ? .portrait : .landscape }
                             }
                             Divider()
                             Button(L("ゴミ箱に入れる", "Move to Trash"), role: .destructive) { studio.delete(i) }
@@ -185,6 +202,42 @@ struct CreateView: View {
                 }
             }
         }
+    }
+}
+
+/// 試験的なモデル（MiniMax H3）の、利用条件への同意とダウンロード
+private struct TrialModel: View {
+    let state: AppState
+    let model: MediaModel
+    @State private var agreed = false
+    private var installed: Bool { state.models.contains { $0.name == model.id } }
+    /// 測ったのは 24 GB の Mac だけ
+    private var enough: Bool { state.memoryGB >= 23 }
+
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(L("音つきの動画をつくるモデルです。24 GB のメモリの Mac で、約 1 秒の動画に約 5 分かかりました。ダウンロードは \(String(format: "%.1f", Double(model.bytes) / 1e9)) GB です。",
+                       "Makes clips with sound. On a Mac with 24 GB, a clip of about 1 second took about 5 min. The download is \(String(format: "%.1f", Double(model.bytes) / 1e9)) GB."))
+                Text(L("使えるのは、EU・英国・韓国・米国以外の地域だけです。法律や、ほかの人の権利（著作権・肖像など）に反する使い方はできません。できたものを、ほかの AI の改善に使うこともできません。",
+                       "It may be used only outside the EU, the UK, South Korea and the United States. Do not use it against the law or others' rights (copyright, likeness and so on), or use its output to improve other AI models."))
+                if let u = model.terms { Link(L("利用条件の全文（英語）", "Full license terms"), destination: u) }
+                if !enough { Text(L("この Mac はメモリが足りません（24 GB 以上が要ります）。", "This Mac does not have enough memory (24 GB or more is needed).")).foregroundStyle(Look.pink) }
+                else if state.mayUse(model) {
+                    if installed { Label(L("使えます。上の「モデル」で選んでください。", "Ready. Choose it under Model above."), systemImage: "checkmark.circle.fill") }
+                    else if state.downloadName == model.id, let p = state.download {
+                        HStack { ProgressView(value: p); Text("\(Int(p * 100))%").monospacedDigit(); Button(L("中止", "Cancel")) { state.cancelDownload() } }
+                    } else { Button(L("ダウンロード", "Download")) { state.startDownload(model.id) }.disabled(state.download != nil) }
+                    Button(L("同意を取り消す", "Withdraw agreement")) { agreed = false; state.accept(model, false) }.buttonStyle(.link).disabled(state.studio.working || state.download != nil)
+                } else {
+                    Toggle(L("利用条件を読み、同意します。対象の地域で使います。", "I have read and accept the terms, and I am in a region where it may be used."), isOn: $agreed)
+                    Button(L("使えるようにする", "Enable")) { state.accept(model, true) }.disabled(!agreed)
+                }
+            }.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+        } label: { Text(L("MiniMax H3（試験的）", "MiniMax H3 (experimental)")).font(.headline) }
+        .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Look.surface, in: .rect(cornerRadius: 16, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.quaternary) }
     }
 }
 

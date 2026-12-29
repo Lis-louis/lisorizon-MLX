@@ -195,7 +195,8 @@ public final class APIServer: @unchecked Sendable {
                 guard model.kind == .video else { throw APIError(400, "the model '\(model.name)' does not make videos") }
                 guard autoLoad else { throw APIError(403, "loading models on request is turned off, so videos cannot be made") }
                 let priority = caller.priority, owner = caller.owner, named = caller.name != nil, context = context
-                let job = try await videos.start(req, model: model.name, owner: owner) { [weak self] req, folder, tell in
+                let fitted = try MediaCatalog.model(model.name).map { try req.fitted(to: $0, explicit: true) } ?? req
+                let job = try await videos.start(fitted, model: model.name, owner: owner) { [weak self] req, folder, tell in
                     guard let self else { throw CancellationError() }
                     try await self.waitWhilePaused()
                     let lease = try await pool.leaseImageMaker(model.name, kind: .video, autoLoad: true, fromApp: true, owner: named ? owner : nil)

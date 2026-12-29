@@ -84,3 +84,29 @@ import Testing
         #expect(ProcessInfo.processInfo.systemUptime - began < 10)
     }
 }
+
+/// 音つきの動画（MiniMax H3）は、使える大きさ・長さ・コマ数がちがう
+@Suite struct TrialVideoTests {
+    let h3 = MediaCatalog.model("MiniMax-H3")!, wan = MediaCatalog.models(.video)[0]
+    func request(_ s: String) throws -> VideoRequest { try VideoRequest(json: Data(s.utf8)) }
+
+    @Test func isNeverTheDefaultAndNeedsTerms() {
+        #expect(wan.id != h3.id && wan.terms == nil && h3.terms != nil)
+        #expect(MediaCatalog.models(.video).map(\.id).sorted().first == wan.id)   // 名前を言わない頼みは、名前順で最初のものを使う
+    }
+    @Test func framesFitEachModel() {
+        #expect(h3.frames(1) == 22 && h3.frames(2) == 56 && wan.frames(2) == 49)
+    }
+    @Test func fitsWhatWasNotAskedFor() throws {
+        let r = try request(#"{"prompt":"a"}"#).fitted(to: h3, explicit: true)
+        #expect(r.size == "960x544" && r.seconds == 1)
+        #expect(try VideoRequest(prompt: "a", size: "480x832").fitted(to: h3).size == "544x960")
+        #expect(try request(#"{"prompt":"a"}"#).fitted(to: wan, explicit: true).size == VideoRequest.defaultSize)
+    }
+    @Test func refusesWhatTheModelCannotMake() throws {
+        for (body, m) in [(#"{"prompt":"a","size":"832x480"}"#, h3), (#"{"prompt":"a","seconds":5}"#, h3), (#"{"prompt":"a","size":"960x544"}"#, wan)] {
+            #expect(throws: APIError.self) { try request(body).fitted(to: m, explicit: true) }
+        }
+        #expect(throws: APIError.self) { try VideoRequest(prompt: "a", source: Data([1])).fitted(to: h3) }
+    }
+}

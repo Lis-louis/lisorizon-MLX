@@ -72,23 +72,31 @@ public final class ImageMaker: Sendable {
         return try await MediaRunner.run(helper: helper, job: job, limitGB: model.limitGB, rest: { work, cancelled in pacer.rest(afterWork: work, cancelled: cancelled) }, progress: progress)
     }
 
+    /// このモデルで作れる大きさと長さに合わせる
+    public func fit(_ r: VideoRequest) throws -> VideoRequest { try r.fitted(to: model) }
+
     /// 動画を作り、MP4 にして folder に保存する。取り消すと補助プログラムを終わらせ、途中のものは残さない
     public func makeVideo(_ r: VideoRequest, into folder: URL, name: String, pacer: any Pacer, priority: Priority = .normal, owner: String = "",
                           progress: @escaping @Sendable (MediaEvent) -> Void = { _ in }) async throws -> MediaRunner.Made {
+        let r = try fit(r)
         let job = Task { [self] in
             try await turn.enter(priority, owner: owner)
             do {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 let source = try Self.keep(r.source)
                 defer { if let source { try? FileManager.default.removeItem(at: source) } }
+                let sound = folder.appending(path: name + ".f32")
+                defer { try? FileManager.default.removeItem(at: sound); try? FileManager.default.removeItem(at: folder.appending(path: name + ".rgb")) }
+                var video = MediaJob.Video(frames: model.frames(r.seconds), fps: VideoRequest.fps, method: model.method, sigmas: model.sigmas)
+                video.engine = model.engine
                 let work = MediaJob(request: ImageRequest(prompt: r.prompt, width: r.width, height: r.height), model: model.paths(at: directory), steps: model.steps, cfg: model.cfg,
                                     seed: r.seed ?? Int.random(in: 0...Int(Int32.max)), folder: folder, name: name, source: source,
-                                    video: .init(frames: r.frames, fps: VideoRequest.fps, method: model.method, sigmas: model.sigmas))
+                                    video: video)
                 let made = try await MediaRunner.run(helper: helper, job: work, limitGB: model.limitGB, rest: { w, cancelled in pacer.rest(afterWork: w, cancelled: cancelled) }, progress: progress)
                 guard let raw = made.first else { throw APIError(500, "no video was made") }
                 defer { try? FileManager.default.removeItem(at: raw.url) }
                 let out = folder.appending(path: name + ".mp4")
-                do { try await MovieWriter.write(raw.url, width: r.width, height: r.height, fps: VideoRequest.fps, to: out) }
+                do { try await MovieWriter.write(raw.url, width: r.width, height: r.height, fps: VideoRequest.fps, sound: model.hasSound ? sound : nil, to: out) }
                 catch { try? FileManager.default.removeItem(at: out); throw error }
                 await turn.leave()
                 return MediaRunner.Made(url: out, seed: raw.seed)
