@@ -99,15 +99,20 @@ struct GeneralPane: View {
             note(L("次のログインから効きます。アプリを別の場所に動かしたら、一度このアプリを開いてください。", "Takes effect from the next login. If you move the app, open it once."))
         }
         Section(L("アップデート", "Updates")) {
-            Toggle(L("新しい版が出たら知らせる", "Notify me when a new version is available"), isOn: $state.config.general.checkUpdates)
+            Toggle(state.canUpdateInApp ? L("新しい版を自動で受け取る", "Download new versions automatically") : L("新しい版が出たら知らせる", "Notify me when a new version is available"),
+                   isOn: $state.config.general.checkUpdates)
             HStack {
                 Text(L("いまの版：\(AppState.version)", "Current version: \(AppState.version)")).foregroundStyle(.secondary)
                 Spacer()
                 if state.checkingUpdate { ProgressView().controlSize(.small) }
                 if let u = state.update { Button(L("\(u.version) を入手…", "Get \(u.version)…")) { state.openRelease(u) } }
+                if case .ready(let v) = state.updateStage { Button(L("\(v) に更新する", "Update to \(v)")) { state.updater?.proceed() } }
                 Button(L("今すぐ確かめる", "Check Now")) { Task { await state.checkForUpdates(manual: true) } }.disabled(state.checkingUpdate)
             }
-            note(L("1 日に 1 回、GitHub に最新の版を問い合わせます。送るのはアプリの名前と版だけです。自動では入れ替えません。知らせを押すとダウンロードのページが開くので、そこから入れてください。",
+            note(state.canUpdateInApp
+                ? L("1 日に 1 回 GitHub に問い合わせ、新しい版があれば裏で受け取って知らせます。「更新する」を押すと入れ替えて開き直します（AI が作業をしている間は、終わるまで待ちます）。押さなくても、次にアプリを終了したときに入れ替わります。送るのはアプリの名前と版だけです。",
+                    "Once a day, the app checks GitHub, downloads any new version in the background and tells you. Click Update to install it and reopen the app (if the AI is working, it waits until that finishes). Otherwise it is installed the next time you quit the app. Only the app's name and version are sent.")
+                : L("1 日に 1 回、GitHub に最新の版を問い合わせます。送るのはアプリの名前と版だけです。自動では入れ替えません。知らせを押すとダウンロードのページが開くので、そこから入れてください。",
                    "Once a day, the app asks GitHub for the latest version. It sends only the app's name and version. Nothing is installed automatically: click the notice to open the download page."))
         }
         Section(L("設定のファイル", "Settings file")) {

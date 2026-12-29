@@ -390,6 +390,7 @@ private struct Sidebar: View {
         let d = state.decision
         let color = d.isHalted ? Look.pink : d.duty < 0.999 ? Look.amber : Look.green
         return VStack(spacing: 0) {
+            if let stage = state.updateStage { UpdateCard(state: state, stage: stage).padding(.horizontal, 10).padding(.bottom, 8) }
             if let u = state.update {
                 Button { state.openRelease(u) } label: {
                     Label(L("新しい版 \(u.version) を入手", "Get Version \(u.version)"), systemImage: "arrow.down.circle.fill")
@@ -826,5 +827,28 @@ struct ModelsSheet: View {
                     .help(state.fits(m) ? "" : L("モデルに使うメモリの上限より大きいです", "Larger than the memory limit for models"))
             }
         }
+    }
+}
+
+/// 新しい版の準備ができたことを知らせ、押したら入れ替える
+struct UpdateCard: View {
+    let state: AppState
+    let stage: AppUpdater.Stage
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            switch stage {
+            case .ready(let v), .found(let v):
+                Text(L("\(v) の準備ができました", "Version \(v) is ready")).font(.callout.weight(.medium))
+                Button(L("更新する", "Update")) { state.updater?.proceed() }.buttonStyle(.borderedProminent).controlSize(.small)
+                    .help(L("入れ替えて、アプリを開き直します", "Installs it and reopens the app"))
+            case .waiting(let v):
+                HStack(spacing: 7) {
+                    ProgressView().controlSize(.small)
+                    Text(L("作業が終わったら \(v) に更新します", "Updating to \(v) when the current work finishes")).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Look.accent.opacity(0.12)))
     }
 }

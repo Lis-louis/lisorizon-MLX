@@ -109,6 +109,10 @@ struct PendingApproval: Identifiable {
     /// 新しい版（無ければ nil）
     var update: Release?
     var checkingUpdate = false
+    /// アプリの中からの更新（使えない組み立てでは nil）と、その様子
+    @ObservationIgnored private(set) var updater: AppUpdater?
+    var canUpdateInApp: Bool { AppUpdater.isAvailable }
+    var updateStage: AppUpdater.Stage?
     let launchedAt = ProcessInfo.processInfo.systemUptime
     // MARK: メモリを空ける（Reclaim.swift）
     /// アプリが最後に前に出た時刻（起動からの秒）
@@ -192,6 +196,7 @@ struct PendingApproval: Identifiable {
             let pid = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
             MainActor.assumeIsolated { if let pid { self.appActiveAt[pid] = ProcessInfo.processInfo.systemUptime } }
         }
+        if AppUpdater.isAvailable { updater = AppUpdater(state: self) }
         Task { await self.applyLaunchArguments() }
         Task { while !Task.isCancelled { await self.tick(); try? await Task.sleep(for: .seconds(1)) } }
     }
@@ -213,6 +218,7 @@ struct PendingApproval: Identifiable {
     }
 
     private func configChanged(from old: AppConfig) {
+        if config.general.checkUpdates != old.general.checkUpdates { updater?.sync() }
         let n = config.normalized
         if n != config { config = n; return }
         try? ConfigFile.save(config)
@@ -297,7 +303,8 @@ struct PendingApproval: Identifiable {
         if let m = chatModel { limits = (await pool.contextLimit(m, task: .chat), await pool.contextLimit(m, task: .work)) } else { limits = nil }
         await guardMemory()
         watchTabs()
-        if config.general.checkUpdates, !checkingUpdate, ProcessInfo.processInfo.systemUptime - launchedAt > 20,
+        updater?.resume()
+        if updater == nil, config.general.checkUpdates, !checkingUpdate, ProcessInfo.processInfo.systemUptime - launchedAt > 20,
            Date().timeIntervalSince(UserDefaults.standard.object(forKey: "lastUpdateCheck") as? Date ?? .distantPast) > Updates.interval {
             Task { await checkForUpdates() }
         }
@@ -315,6 +322,7 @@ struct PendingApproval: Identifiable {
 
     /// 新しい版が出たかを確かめる。manual（利用者が押した）なら、結果を知らせる
     func checkForUpdates(manual: Bool = false) async {
+        if let updater { if manual { updater.check() }; return }
         guard !checkingUpdate, Self.version != "dev" || manual else { return }
         checkingUpdate = true
         defer { checkingUpdate = false }
@@ -349,6 +357,21 @@ struct PendingApproval: Identifiable {
             let c = UNMutableNotificationContent()
             c.title = title; c.body = body; c.sound = .default; c.userInfo = ["url": link]
             do { try await center.add(UNNotificationRequest(identifier: id, content: c, trigger: nil)); d.set(version, forKey: "notifiedVersion") } catch {}
+        }
+    }
+
+    /// 新しい版を入れられることを、Mac の通知で知らせる。同じ版は一度だけ
+    func notifyReady(_ version: String) {
+        let d = UserDefaults.standard
+        guard d.string(forKey: "notifiedVersion") != version else { return }
+        let title = L("lisorizon-MLX を更新できます", "lisorizon-MLX is ready to update")
+        let body = L("\(version) の準備ができました。アプリの左の欄の下の「更新する」を押すと、入れ替えて開き直します。", "Version \(version) is ready. Click Update at the bottom of the sidebar to install it and reopen the app.")
+        Task {
+            let center = UNUserNotificationCenter.current()
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+            let c = UNMutableNotificationContent()
+            c.title = title; c.body = body; c.sound = .default
+            do { try await center.add(UNNotificationRequest(identifier: "ready-\(version)", content: c, trigger: nil)); d.set(version, forKey: "notifiedVersion") } catch {}
         }
     }
 

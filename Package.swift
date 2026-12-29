@@ -11,6 +11,8 @@ let package = Package(
         .package(url: "https://github.com/ml-explore/mlx-swift-lm", exact: "3.32.3", traits: []),
         .package(url: "https://github.com/huggingface/swift-transformers", exact: "1.3.5"),
         .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.32.3"),
+        // アプリの中からの更新（受け取る・署名を確かめる・入れ替える）
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.1"),
     ],
     targets: [
         .target(name: "LisorizonEngine", dependencies: [
@@ -30,7 +32,8 @@ let package = Package(
             .product(name: "MacSensors", package: "Core"),
             .product(name: "AgentCore", package: "Core"),
             .product(name: "Hub", package: "swift-transformers"),
-        ]),
+            .product(name: "Sparkle", package: "Sparkle"),
+        ], linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]),
         // 端末のコマンド。AI は動かさず、アプリの API に頼む（保護・メモリの上限・順番待ちがそのまま効く）
         .executableTarget(name: "lisorizon", dependencies: [
             .product(name: "AgentCore", package: "Core"),

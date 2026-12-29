@@ -105,6 +105,11 @@ struct MenuContent: View {
         Text(state.serverOn ? "API: http://127.0.0.1:\(state.port)/v1" : L("API は止まっています", "API is off"))
         let ready = state.loaded.filter { l in !l.loading && state.models.contains { $0.name == l.name } }
         Text(ready.isEmpty ? L("読み込んだモデルはありません", "No models loaded") : ready.map(\.name).joined(separator: ", "))
+        if let stage = state.updateStage {
+            Divider()
+            if case .waiting = stage { Text(L("作業が終わったら更新します", "Updating when the current work finishes")) }
+            else { Button(L("\(stage.version) に更新する", "Update to \(stage.version)")) { state.updater?.proceed() } }
+        }
         if let u = state.update {
             Divider()
             Button(L("新しい版 \(u.version) を入手…", "Get Version \(u.version)…")) { state.openRelease(u) }

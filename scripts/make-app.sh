@@ -12,6 +12,9 @@ cp "$P/LisorizonApp" "$A/Contents/MacOS/lisorizon-MLX"
 cp "$P/lisorizon" "$A/Contents/MacOS/lisorizon"
 # 会話の学習をする補助プログラム（学習のときだけ動く。計算の部品を Resources から読むので MacOS に置く）
 cp "$P/lisorizon-train" "$A/Contents/MacOS/lisorizon-train"
+# 更新の部品（Sparkle）。サンドボックスのアプリ用の XPC は使わないので入れない
+F="$A/Contents/Frameworks/Sparkle.framework"; mkdir -p "$A/Contents/Frameworks"
+ditto "$P/Sparkle.framework" "$F"; rm -rf "$F/XPCServices" "$F/Versions/B/XPCServices"
 for b in "$P"/*.bundle; do cp -R "$b" "$A/Contents/Resources/"; done
 I=build/icon.iconset; rm -rf "$I"; mkdir -p "$I"
 for z in 16 32 128 256 512; do
@@ -44,6 +47,16 @@ cat > "$A/Contents/Info.plist" <<X
 <key>NSAppleEventsUsageDescription</key><string>設定で選んだとき、ブラウザの長く見ていないタブを閉じてメモリを空けるために使います。lisorizon コマンドを入れるときのパスワードの確認にも使います。Used to close browser tabs you have not viewed for a while, if you turn that on, and to ask for a password when installing the lisorizon command.</string>
 </dict></plist>
 X
+# 更新の公開鍵があるときだけ、アプリの中からの更新を使えるようにする（ないときは新しい版を知らせるだけ）
+I="$A/Contents/Info.plist"; K=${UPDATE_PUBLIC_KEY:-$(cat Assets/update-public-key.txt 2>/dev/null || true)}
+if [[ -n "$K" ]]; then
+  plutil -insert SUPublicEDKey -string "$K" "$I"
+  plutil -insert SUFeedURL -string "${UPDATE_FEED:-https://github.com/Lis-louis/lisorizon-MLX/releases/latest/download/appcast.xml}" "$I"
+  plutil -insert SURequireSignedFeed -bool YES "$I"; plutil -insert SUVerifyUpdateBeforeExtraction -bool YES "$I"
+fi
+codesign --force --sign - "$F/Versions/B/Autoupdate"
+codesign --force --sign - "$F/Versions/B/Updater.app"
+codesign --force --sign - "$F"
 codesign --force --sign - "$A/Contents/Helpers/lisorizon-media"
 codesign --force --sign - "$A/Contents/MacOS/lisorizon"
 codesign --force --sign - "$A/Contents/MacOS/lisorizon-train"

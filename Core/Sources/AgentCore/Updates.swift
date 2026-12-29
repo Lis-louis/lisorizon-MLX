@@ -9,7 +9,7 @@ public struct Release: Sendable, Equatable {
     public init(version: String, url: URL, name: String) { self.version = version; self.url = url; self.name = name }
 }
 
-/// 新しい版が出たかを確かめる。GitHub の「最新のリリース」を読むだけで、自動では入れ替えない（署名のないアプリなので、利用者が自分で入れる）
+/// 新しい版が出たかを確かめる。GitHub の「最新のリリース」を読んで知らせるだけ。更新の公開鍵が入っていない組み立て（自分でビルドしたものなど）で使う。配るアプリの入れ替えは AppUpdater（Sparkle）
 public enum Updates {
     public static let repository = "Lis-louis/lisorizon-MLX"
     /// 自動で確かめる間隔

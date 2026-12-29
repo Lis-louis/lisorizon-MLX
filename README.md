@@ -63,9 +63,10 @@ This app is in development.
 > Macs managed by a company or school may not allow this. You can also build it from source.
 
 **Updates**: once a day the app asks GitHub for the latest version (it sends only the app's name and version).
-When a new version is out, you get a Mac notification and a button at the bottom of the sidebar that opens the download page.
-To update, quit the app and replace it in Applications with the new one. Your settings, chats and models stay.
-You can turn this off, or check right away, in **Settings → General** (or **lisorizon-MLX → Check for Updates…**).
+A new version is downloaded in the background. When it is ready, you get a Mac notification and an **Update** button at the bottom of the sidebar; click it to install the new version and reopen the app. Your settings, chats and models stay.
+If the AI is answering, training, or making images or videos, the update waits until that finishes. If you don't click, it is installed the next time you quit the app. Downloads are used only after their update signature is verified.
+You can turn automatic downloads off, or check right away, in **Settings → General** (or **lisorizon-MLX → Check for Updates…**).
+Versions up to 0.8.7 don't have this, so replace the app in Applications by hand once. Apps you build yourself only tell you about new versions.
 
 To uninstall, quit the app and move it to the Trash. Models you downloaded stay in your model folder
 (by default `~/Library/Application Support/lisorizon-MLX/models`), so delete that folder too if you don't need them.
