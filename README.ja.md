@@ -364,7 +364,7 @@ open build/lisorizon-MLX.app
 cd Core && swift test     # テスト（AI モデルは不要）
 ```
 
-アプリを作ったあと `scripts/package.sh` を実行すると、`build/dist` に ZIP ができます。
+公式の配布は `RELEASE=1 scripts/make-app.sh` → `scripts/package.sh` → `scripts/make-appcast.sh` の順に作り、`build/dist` の 3 つのファイルをリリースに載せます（署名には更新用の秘密の鍵が要ります）。
 
 ## プロジェクト構成
 

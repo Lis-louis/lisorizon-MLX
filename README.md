@@ -364,7 +364,7 @@ open build/lisorizon-MLX.app
 cd Core && swift test     # tests (no AI model needed)
 ```
 
-After making the app, `scripts/package.sh` creates the ZIP in `build/dist`.
+Official releases are made with `RELEASE=1 scripts/make-app.sh`, then `scripts/package.sh`, then `scripts/make-appcast.sh`; attach all three files in `build/dist` to the release (signing needs the private update key).
 
 ## Project structure
 
