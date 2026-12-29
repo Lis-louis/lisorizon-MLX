@@ -47,8 +47,9 @@ cat > "$A/Contents/Info.plist" <<X
 <key>NSAppleEventsUsageDescription</key><string>設定で選んだとき、ブラウザの長く見ていないタブを閉じてメモリを空けるために使います。lisorizon コマンドを入れるときのパスワードの確認にも使います。Used to close browser tabs you have not viewed for a while, if you turn that on, and to ask for a password when installing the lisorizon command.</string>
 </dict></plist>
 X
-# 更新の公開鍵があるときだけ、アプリの中からの更新を使えるようにする（ないときは新しい版を知らせるだけ）
-I="$A/Contents/Info.plist"; K=${UPDATE_PUBLIC_KEY:-$(cat Assets/update-public-key.txt 2>/dev/null || true)}
+# 配布用（RELEASE=1）だけ、アプリの中からの更新を使えるようにする。ほかは新しい版を知らせるだけ（自分で直した版が公式の版で置き換わらないように）
+I="$A/Contents/Info.plist"; K=$UPDATE_PUBLIC_KEY
+[[ -z "$K" && "$RELEASE" == 1 ]] && K=$(<Assets/update-public-key.txt)
 if [[ -n "$K" ]]; then
   plutil -insert SUPublicEDKey -string "$K" "$I"
   plutil -insert SUFeedURL -string "${UPDATE_FEED:-https://github.com/Lis-louis/lisorizon-MLX/releases/latest/download/appcast.xml}" "$I"
