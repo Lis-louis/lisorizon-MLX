@@ -176,7 +176,6 @@ struct PendingApproval: Identifiable {
         applyPolicy()
         governor.start()
         training.changed = { [weak self] in self?.refresh() }
-        refresh()
         reloadList()
         memoryItems = memory.items
         refreshSkills()
@@ -410,8 +409,34 @@ struct PendingApproval: Identifiable {
 
     // MARK: モデル
 
-    func refresh() {
-        models = ModelScanner.scan(folder).filter { m in MediaCatalog.model(m.name).map(mayUse) ?? true }
+    func refresh() { show(ModelScanner.scan(folder)) }
+
+    /// 起動したときの 1 回目。外付けのディスクなどでは、macOS の許可の窓に答えるまで戻らないことがあるので、裏で調べて、画面と API は先に動かす
+    private func firstScan() async {
+        let folder = self.folder
+        let scan = Task.detached { ModelScanner.scan(folder) }
+        let done = Task { @MainActor in
+            let found = await scan.value
+            if self.folder == folder { self.show(found) } else { self.refresh() }
+            if self.error == Self.waitingForFolder { self.error = nil }
+        }
+        // ふつうはすぐ終わる。長ければ、待たずに先へ進む
+        let late = Task { @MainActor in
+            try await Task.sleep(for: .seconds(3))
+            if self.error == nil { self.error = Self.waitingForFolder }
+        }
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            let once = Once { c.resume() }
+            Task { await done.value; late.cancel(); once.run() }
+            Task { _ = try? await late.value; once.run() }
+        }
+    }
+    private static var waitingForFolder: String {
+        L("モデルのフォルダを開けるのを待っています。macOS の許可の窓が出ていたら「許可」を押してください。", "Waiting to open the models folder. If macOS is asking for permission, click Allow.")
+    }
+
+    private func show(_ found: [ModelInfo]) {
+        models = found.filter { m in MediaCatalog.model(m.name).map(mayUse) ?? true }
         let list = models, pool = self.pool
         Task { await pool.setCatalog(list) }
     }
@@ -758,6 +783,7 @@ struct PendingApproval: Identifiable {
 
     /// 起動の指定：-loadModel <モデル名>（読み込む）・-serve YES（API を始める）・-hidden YES（窓を出さない）
     private func applyLaunchArguments() async {
+        await firstScan()
         let d = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
         if (d["serve"] as? String) == "YES" || config.api.enabled { await toggleServer(true, remember: false) }
         await installCLIIfWanted()
@@ -817,6 +843,13 @@ final class AppHost: AgentHost, @unchecked Sendable {
         let id = self.id
         await MainActor.run { self.state?.apply(e, id) }
     }
+}
+
+/// 1 度だけ動かす
+@MainActor private final class Once {
+    private var action: (() -> Void)?
+    init(_ action: @escaping () -> Void) { self.action = action }
+    func run() { action?(); action = nil }
 }
 
 /// フォルダの中のモデルを探す
