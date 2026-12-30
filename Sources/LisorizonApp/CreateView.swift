@@ -221,6 +221,9 @@ private struct TrialModel: View {
                        "Makes clips with sound. On a Mac with 24 GB, a clip of about 1 second took about 5 min. The download is \(String(format: "%.1f", Double(model.bytes) / 1e9)) GB."))
                 Text(L("使えるのは、EU・英国・韓国・米国以外の地域だけです。法律や、ほかの人の権利（著作権・肖像など）に反する使い方はできません。できたものを、ほかの AI の改善に使うこともできません。",
                        "It may be used only outside the EU, the UK, South Korea and the United States. Do not use it against the law or others' rights (copyright, likeness and so on), or use its output to improve other AI models."))
+                let need = String(format: "%.1f", model.memoryGB + PoolPlanner.reserveGB)
+                Text(L("始めるには、約 \(need) GB の空きメモリが要ります。24 GB の Mac では、ほかのアプリをほとんど閉じてから使ってください。空くまでは始めずに待ちます。",
+                       "It needs about \(need) GB of free memory to start. On a 24 GB Mac, close most other apps first. It waits until there is enough."))
                 if let u = model.terms { Link(L("利用条件の全文（英語）", "Full license terms"), destination: u) }
                 if !enough { Text(L("この Mac はメモリが足りません（24 GB 以上が要ります）。", "This Mac does not have enough memory (24 GB or more is needed).")).foregroundStyle(Look.pink) }
                 else if state.mayUse(model) {
