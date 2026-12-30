@@ -7,7 +7,7 @@ body:
       value: "Anyone can read this. Do not include chat contents, API keys, or personal information. Report security problems from \"Security\"."
   - type: input
     id: version
-    attributes: { label: "lisorizon-MLX version", placeholder: "0.8.7" }
+    attributes: { label: "lisorizon-MLX version", placeholder: "0.9.0" }
     validations: { required: true }
   - type: dropdown
     id: os
