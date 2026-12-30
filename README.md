@@ -54,13 +54,21 @@ This app is in development.
 
 ## Install
 
-1. Download the ZIP from [Releases](https://github.com/Lis-louis/lisorizon-MLX/releases).
+| Your computer | Download | Size |
+|---|---|---|
+| Mac (Apple silicon, macOS 15 or later) | [**lisorizon-MLX-0.8.7.zip**](https://github.com/Lis-louis/lisorizon-MLX/releases/download/v0.8.7/lisorizon-MLX-0.8.7.zip) | about 12 MB |
+
+[What's new](https://github.com/Lis-louis/lisorizon-MLX/releases/latest) · [Earlier versions](https://github.com/Lis-louis/lisorizon-MLX/releases)
+
+1. Download the ZIP from the table above.
 2. Open the ZIP and move `lisorizon-MLX.app` to Applications.
 3. Open the app.
 
 > The app is not notarized by Apple, so macOS blocks it the first time.
 > If you trust where you got it, go to **System Settings → Privacy & Security → Open Anyway** ([Apple's guide](https://support.apple.com/en-us/102445)).
 > Macs managed by a company or school may not allow this. You can also build it from source.
+
+To check that your download is intact, compare the result of `shasum -a 256 <file>` (Mac) with `SHA256SUMS.txt` on the [release page](https://github.com/Lis-louis/lisorizon-MLX/releases/latest).
 
 **Updates**: once a day the app asks GitHub for the latest version (it sends only the app's name and version).
 A new version is downloaded in the background. When it is ready, you get a Mac notification and an **Update** button at the bottom of the sidebar; click it to install the new version and reopen the app. Your settings, chats and models stay.
@@ -380,6 +388,10 @@ media/                    image helper, built on stable-diffusion.cpp
 scripts/                  build and packaging scripts
 Assets/                   icon and lisorizon logo
 ```
+
+## Problems and requests
+
+Please use [Issues](https://github.com/Lis-louis/lisorizon-MLX/issues/new/choose). **Anyone can read them, so do not include chat contents, API keys, or personal information.** Report security problems as described in [SECURITY](SECURITY.md).
 
 ## License
 
