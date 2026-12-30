@@ -49,13 +49,21 @@
 
 ## インストール
 
-1. [Releases](https://github.com/Lis-louis/lisorizon-MLX/releases) から ZIP をダウンロードする
+| お使いのパソコン | ダウンロード | 大きさ |
+|---|---|---|
+| Mac（M1 以降、macOS 15 以降） | [**lisorizon-MLX-0.8.7.zip**](https://github.com/Lis-louis/lisorizon-MLX/releases/download/v0.8.7/lisorizon-MLX-0.8.7.zip) | 約 12 MB |
+
+[変わった点を見る](https://github.com/Lis-louis/lisorizon-MLX/releases/latest) ・ [前の版を見る](https://github.com/Lis-louis/lisorizon-MLX/releases)
+
+1. 上の表から ZIP をダウンロードする
 2. ZIP を開き、`lisorizon-MLX.app` を「アプリケーション」に入れる
 3. アプリを開く
 
 > Apple の公証を受けていないため、はじめて開くと macOS に止められます。
 > 入手元を信頼できる場合は、**システム設定 → プライバシーとセキュリティ → このまま開く** で許可してください（[Apple の案内](https://support.apple.com/ja-jp/102445)）。
 > 会社や学校が管理する Mac では、開けないことがあります。自分でビルドすることもできます。
+
+正しいファイルか確かめたいときは、`shasum -a 256 ファイル名` の結果を、[リリースのページ](https://github.com/Lis-louis/lisorizon-MLX/releases/latest)の `SHA256SUMS.txt` と比べてください。
 
 **アップデート**：1 日に 1 回、GitHub に最新の版を問い合わせます（送るのはアプリの名前と版だけです）。
 新しい版が出ると、Mac の通知と、左の欄の下のボタンで知らせます。押すとダウンロードのページが開きます。
@@ -316,6 +324,10 @@ Sources/lisorizon-bench/  測定の道具
 scripts/                  ビルドと配布用の道具
 Assets/                   アイコンと lisorizon のロゴ
 ```
+
+## 不具合と要望
+
+[Issues](https://github.com/Lis-louis/lisorizon-MLX/issues/new/choose) から知らせてください。**だれでも見られるので、会話の中身、API の鍵、個人の情報は書かないでください。** 安全にかかわる不具合は、[SECURITY](SECURITY.md) の方法で知らせてください。
 
 ## ライセンス
 
