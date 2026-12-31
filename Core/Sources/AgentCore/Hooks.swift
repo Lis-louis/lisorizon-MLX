@@ -96,6 +96,8 @@ public enum Hooks {
         if let d = cwd, (try? d.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true { p.currentDirectoryURL = d }
         let input = Pipe(), errors = Pipe()
         p.standardInput = input; p.standardOutput = FileHandle.nullDevice; p.standardError = errors
+        // 相手が先に終わったときに、書き込みでアプリごと落ちないようにする
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         let collected = Collector()
         errors.fileHandleForReading.readabilityHandler = { h in collected.add(h.availableData) }
         return try await withCheckedThrowingContinuation { cont in
