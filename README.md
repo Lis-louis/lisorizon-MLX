@@ -56,7 +56,7 @@ This app is in development.
 
 | Your computer | Download | Size |
 |---|---|---|
-| Mac (Apple silicon, macOS 15 or later) | [**lisorizon-MLX-0.9.0.zip**](https://github.com/Lis-louis/lisorizon-MLX/releases/download/v0.9.0/lisorizon-MLX-0.9.0.zip) | about 42 MB |
+| Mac (Apple silicon, macOS 15 or later) | [**lisorizon-MLX-0.9.1.zip**](https://github.com/Lis-louis/lisorizon-MLX/releases/download/v0.9.1/lisorizon-MLX-0.9.1.zip) | about 42 MB |
 
 [What's new](https://github.com/Lis-louis/lisorizon-MLX/releases/latest) · [Earlier versions](https://github.com/Lis-louis/lisorizon-MLX/releases)
 

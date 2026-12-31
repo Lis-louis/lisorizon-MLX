@@ -56,7 +56,7 @@
 
 | お使いのパソコン | ダウンロード | 大きさ |
 |---|---|---|
-| Mac（M1 以降、macOS 15 以降） | [**lisorizon-MLX-0.9.0.zip**](https://github.com/Lis-louis/lisorizon-MLX/releases/download/v0.9.0/lisorizon-MLX-0.9.0.zip) | 約 42 MB |
+| Mac（M1 以降、macOS 15 以降） | [**lisorizon-MLX-0.9.1.zip**](https://github.com/Lis-louis/lisorizon-MLX/releases/download/v0.9.1/lisorizon-MLX-0.9.1.zip) | 約 42 MB |
 
 [変わった点を見る](https://github.com/Lis-louis/lisorizon-MLX/releases/latest) ・ [前の版を見る](https://github.com/Lis-louis/lisorizon-MLX/releases)
 
