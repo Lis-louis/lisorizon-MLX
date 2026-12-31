@@ -36,6 +36,8 @@ public final class MCPClient: @unchecked Sendable {
         for (k, v) in server.env { env[k] = v }
         process.environment = env
         process.standardInput = input; process.standardOutput = output; process.standardError = errors
+        // 相手が先に終わったときに、書き込みでアプリごと落ちないようにする
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         output.fileHandleForReading.readabilityHandler = { [weak self] h in
             let d = h.availableData
             if d.isEmpty { h.readabilityHandler = nil; self?.fail(ToolError("The MCP server \(self?.server.name ?? "") stopped.")) } else { self?.receive(d) }

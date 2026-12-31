@@ -158,6 +158,24 @@ private func write(_ dir: URL, _ text: String) throws {
         let stop = try String(contentsOf: dir.appending(path: "stop.json"), encoding: .utf8)
         #expect(stop.contains("\"event\":\"stop\"") && stop.contains("done"))
     }
+
+    /// 渡した中身を読まずに終わるフックでも、アプリごと落ちない（SIGPIPE）
+    @Test func survivesAHookThatDoesNotReadItsInput() async throws {
+        let big = JSON.object(["result": .string(String(repeating: "x", count: 1_000_000))])
+        let (code, _) = try await Hooks.exec("exit 0", payload: big, cwd: nil)
+        #expect(code == 0)
+        try await Task.sleep(for: .milliseconds(300))   // 書き込みは裏で続く
+    }
+
+    /// 途中で終わった MCP のプログラムに頼んでも、アプリごと落ちずにエラーになる
+    @Test func survivesAnMCPServerThatStops() async throws {
+        let script = #"read l; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; exec 0<&-; sleep 1"#
+        let client = MCPClient(MCPServer(name: "gone", command: "/bin/sh", args: ["-c", script]))
+        do { try await client.start() } catch {}   // 初めの知らせを書くときに、もう読む相手がいないことがある
+        try await Task.sleep(for: .milliseconds(300))
+        await #expect(throws: (any Error).self) { try await client.call("x", .object([:])) }
+        client.stop()
+    }
 }
 
 @Suite struct ScheduleTests {
